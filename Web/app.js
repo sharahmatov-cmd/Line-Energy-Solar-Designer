@@ -925,15 +925,22 @@
     localStorage.setItem(proposalArchiveStorageKey, JSON.stringify(items));
   }
 
+  function setProposalArchiveVisible(visible) {
+    if (!els.proposalArchivePanel || !els.archiveToggleBtn) return;
+    els.proposalArchivePanel.hidden = !visible;
+    els.archiveToggleBtn.textContent = visible ? "Скрыть архив КП" : "Показать архив КП";
+    els.archiveToggleBtn.setAttribute("aria-expanded", String(visible));
+  }
+
   let archiveActionPending = false;
-  async function runArchiveAction(action) {
+  async function runArchiveAction(action, pendingMessage = "Сохранение…") {
     if (archiveActionPending) return;
     archiveActionPending = true;
     const buttons = document.querySelectorAll('#saveProposalBtn, #importProposalsBtn, #archiveToggleBtn, [data-proposal-action]');
     buttons.forEach((button) => { button.disabled = true; });
     if (els.exportStatus) {
       els.exportStatus.classList.remove("cabinetArchiveError");
-      els.exportStatus.textContent = "Сохранение…";
+      els.exportStatus.textContent = pendingMessage;
     }
     try { await action(); }
     catch (error) {
@@ -1134,7 +1141,7 @@
     await writeProposalArchive(next);
     activeProposalId = proposal.id;
     renderProposalArchive();
-    if (els.proposalArchivePanel) els.proposalArchivePanel.hidden = false;
+    setProposalArchiveVisible(true);
     if (els.exportStatus) els.exportStatus.textContent = `Сохранено КП ${proposal.number}`;
     return proposal;
   }
@@ -1164,7 +1171,7 @@
     }
     safeCalculate();
     renderProposalArchive();
-    if (els.proposalArchivePanel) els.proposalArchivePanel.hidden = false;
+    setProposalArchiveVisible(true);
     if (els.exportStatus) els.exportStatus.textContent = `Открыто КП ${proposal.number}`;
   }
 
@@ -1231,7 +1238,7 @@
         });
         await writeProposalArchive(Array.from(byId.values()));
         renderProposalArchive();
-        if (els.proposalArchivePanel) els.proposalArchivePanel.hidden = false;
+        setProposalArchiveVisible(true);
         if (els.exportStatus) els.exportStatus.textContent = `Импортировано КП: ${imported.length}`;
       } catch (error) {
         alert(window.LINE_ENERGY_PRIVATE_ARCHIVE ? error.message : "Не удалось импортировать архив КП. Проверьте JSON-файл.");
@@ -6411,17 +6418,22 @@
     byId("calculateBtn").addEventListener("click", safeCalculate);
     byId("calculateInputsBtn").addEventListener("click", safeCalculate);
     els.saveProposalBtn?.addEventListener("click", () => runArchiveAction(() => saveCurrentProposal()));
-    els.archiveToggleBtn?.addEventListener("click", async () => {
-      try {
+    els.archiveToggleBtn?.addEventListener("click", () => {
+      if (!els.proposalArchivePanel.hidden) {
+        setProposalArchiveVisible(false);
+        if (els.exportStatus) els.exportStatus.textContent = "Архив КП скрыт";
+        return;
+      }
+      runArchiveAction(async () => {
         if (window.LINE_ENERGY_PRIVATE_ARCHIVE) await window.LINE_ENERGY_PRIVATE_ARCHIVE.refresh();
         renderProposalArchive();
-        els.proposalArchivePanel.hidden = !els.proposalArchivePanel.hidden;
-      } catch (error) {
-        if (els.exportStatus) els.exportStatus.textContent = error.message;
-      }
+        setProposalArchiveVisible(true);
+        if (els.exportStatus) els.exportStatus.textContent = "Архив КП открыт";
+      }, "Загрузка архива…");
     });
     els.archiveCloseBtn?.addEventListener("click", () => {
-      els.proposalArchivePanel.hidden = true;
+      setProposalArchiveVisible(false);
+      if (els.exportStatus) els.exportStatus.textContent = "Архив КП скрыт";
     });
     els.exportProposalsBtn?.addEventListener("click", exportProposalArchive);
     els.importProposalsBtn?.addEventListener("click", () => els.proposalImportFile?.click());
@@ -6834,9 +6846,7 @@
       bind();
       renderProposalArchive();
       safeCalculate();
-      if (els.proposalArchivePanel && (window.LINE_ENERGY_PRIVATE_ARCHIVE || readProposalArchive().length)) {
-        els.proposalArchivePanel.hidden = false;
-      }
+      setProposalArchiveVisible(!!window.LINE_ENERGY_PRIVATE_ARCHIVE || readProposalArchive().length > 0);
     } catch (error) {
       if (!window.LINE_ENERGY_PRIVATE_ARCHIVE) throw error;
       document.querySelector("main")?.setAttribute("hidden", "");

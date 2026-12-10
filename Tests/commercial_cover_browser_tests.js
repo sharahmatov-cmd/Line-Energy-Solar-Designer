@@ -191,6 +191,7 @@ const batteryCatalogExpression = `
     },
     estimateState: { overrides: { inverter: { unitPrice: 111111 } } },
   }]));
+  document.getElementById("archiveCloseBtn").click();
   document.getElementById("archiveToggleBtn").click();
   document.querySelector('[data-proposal-id="legacy-battery-proposal"][data-proposal-action="open"]').click();
   const archivedModel = battery.value;
@@ -226,6 +227,7 @@ const renamedBatteryExpression = `
       unitPrice: 234567, equipmentModel: "51V 314 Ah ячейки EVE",
     } } },
   }]));
+  document.getElementById("archiveCloseBtn").click();
   document.getElementById("archiveToggleBtn").click();
   document.querySelector('[data-proposal-id="renamed-battery-proposal"][data-proposal-action="open"]').click();
   const report = document.createElement("div");
@@ -280,6 +282,22 @@ const embeddedArchiveExpression = `
     };
     result.buttonsVisible = child.getComputedStyle(byId("saveProposalBtn")).display !== "none" &&
       child.getComputedStyle(byId("archiveToggleBtn")).display !== "none";
+    const toolbarNodes = ["calculateBtn", "reportModeStandard", "reportModeEngineering", "printCompanyContacts", "saveProposalBtn", "archiveToggleBtn", "printBtn", "resetBtn"]
+      .map((id) => byId(id).matches("input") ? byId(id).closest("label") : byId(id));
+    const toolbarRects = toolbarNodes.map((node) => node.getBoundingClientRect());
+    const tops = [...new Set(toolbarRects.map((rect) => Math.round(rect.top)))];
+    result.twoToolbarRows = tops.length === 2 && tops.every((top) => toolbarRects.filter((rect) => Math.round(rect.top) === top).length === 4);
+    result.equalToolbarButtons = toolbarRects.every((rect) => Math.abs(rect.height - 48) < 0.1 && Math.abs(rect.width - toolbarRects[0].width) < 0.5) &&
+      toolbarNodes.every((node) => child.getComputedStyle(node).borderRadius === "6px");
+    byId("archiveCloseBtn").click();
+    result.hiddenArchiveState = byId("proposalArchivePanel").hidden && byId("archiveToggleBtn").textContent === "Показать архив КП" &&
+      byId("archiveToggleBtn").getAttribute("aria-expanded") === "false";
+    byId("archiveToggleBtn").click();
+    await waitFor(() => !byId("archiveToggleBtn").disabled);
+    result.archiveReopens = !byId("proposalArchivePanel").hidden && byId("archiveToggleBtn").textContent === "Скрыть архив КП" &&
+      byId("archiveToggleBtn").getAttribute("aria-expanded") === "true";
+    byId("archiveToggleBtn").click();
+    result.mainArchiveToggleHides = byId("proposalArchivePanel").hidden && byId("archiveToggleBtn").textContent === "Показать архив КП";
     result.contactFieldsProtected = byId("objectAddress").disabled && byId("objectContact").disabled;
     change("systemMode", "backup");
     change("batteryQty", "3");
@@ -294,7 +312,7 @@ const embeddedArchiveExpression = `
     await waitFor(() => byId("exportStatus").textContent.startsWith("Сохранено КП"));
     let archive = JSON.parse(storage.getItem("lineEnergyProposalArchive"));
     const saved = archive[0];
-    result.saved = archive.length === 1 && !!saved.number && !byId("proposalArchivePanel").hidden;
+    result.saved = archive.length === 1 && !!saved.number && !byId("proposalArchivePanel").hidden && byId("archiveToggleBtn").textContent === "Скрыть архив КП";
     result.contactValuesNotSaved = saved.controls.objectAddress.value === "" && saved.controls.objectContact.value === "";
     change("batteryQty", "1");
     change("monthlyConsumption", "2000");
@@ -306,7 +324,8 @@ const embeddedArchiveExpression = `
     child.location.reload();
     await ready;
     child = frame.contentWindow;
-    result.visibleAfterReload = !byId("proposalArchivePanel").hidden && byId("proposalArchiveTable").textContent.includes(saved.number);
+    result.visibleAfterReload = !byId("proposalArchivePanel").hidden && byId("proposalArchiveTable").textContent.includes(saved.number) &&
+      byId("archiveToggleBtn").textContent === "Скрыть архив КП";
     child.document.querySelector('[data-proposal-id="' + saved.id + '"][data-proposal-action="open"]').click();
     result.restored = byId("batteryQty").value === "1" && byId("monthlyConsumption").value === "2000" &&
       byId("layoutRoofWidth").value === "12" && !byId("printCompanyContacts").checked &&
@@ -559,6 +578,7 @@ const proposalTermsExpression = `
     id: "legacy-terms-proposal", number: "LE-OLD-TERMS", createdAt: "2026-11-01T10:00:00+03:00",
     controls: { systemMode: { value: "backup" }, inverter: { value: get("inverter").value } },
   }, ...all]));
+  get("archiveCloseBtn").click();
   get("archiveToggleBtn").click();
   document.querySelector('[data-proposal-id="legacy-terms-proposal"][data-proposal-action="open"]').click();
   result.legacyDefaults = get("termsPayment").value.includes("50%") && get("termsIncludedWorks").value.includes("резервных линий") &&
@@ -621,6 +641,37 @@ const dailyBackupExpression = `
   change("systemMode", "grid");
   result.hiddenForGrid = byId("dailyBackupSizing").hidden;
   return result;
+})()
+`;
+
+const deyeSg05PhotoExpression = `
+(async () => {
+  const get = (id) => document.getElementById(id);
+  const change = (id, value) => {
+    get(id).value = value;
+    get(id).dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  change("systemMode", "backup");
+  change("inverterBrand", "Deye");
+  change("inverterType", "hybrid");
+  change("inverterPhase", "three-phase");
+  const expected = "assets/equipment/inverters/deye-sg05lp3-eu-sm2-14-20kw.png";
+  const models = window.SOLAR_DATA.inverters.filter((row) => row.model.includes("-SG05LP3-EU-SM2") && +row.nominal_ac_power_w >= 14000);
+  const results = [];
+  for (const inverter of models) {
+    change("inverter", inverter.model);
+    await get("inverterPhoto").decode();
+    const report = document.createElement("div");
+    report.innerHTML = window.LINE_ENERGY_REPORTS.reportMarkup("commercial");
+    const photo = [...report.querySelectorAll("img")].find((image) => image.alt.includes(inverter.model));
+    results.push(inverter.image_url === expected && !get("inverterPhotoBox").hidden &&
+      get("inverterPhoto").naturalWidth === 254 && get("inverterPhoto").naturalHeight === 444 &&
+      photo?.getAttribute("src").endsWith(expected) && !photo.closest("figure").textContent.includes("типовое изображение"));
+    await photo.decode();
+  }
+  change("inverter", "SUN-15K-SG05LP3-EU-SM2");
+  await get("inverterPhoto").decode();
+  return { allFiveModels: models.length === 5 && results.every(Boolean) };
 })()
 `;
 
@@ -897,6 +948,60 @@ const storageEnergyExpression = `
     for (const [key, value] of Object.entries(objectRuntime)) assert.equal(value, true, "object runtime: " + key);
     const proposalTerms = await evaluate(cdp, proposalTermsExpression);
     for (const [key, value] of Object.entries(proposalTerms)) assert.equal(value, true, "proposal terms: " + key);
+    const sg05Photos = await evaluate(cdp, deyeSg05PhotoExpression);
+    assert.equal(sg05Photos.allFiveModels, true, "SG05LP3 real photos in catalog and commercial report");
+    if (process.env.LINE_ENERGY_SG05_PHOTO_QA === "1") {
+      const qaDir = path.join(root, "tmp", "deye-sg05-photo-qa");
+      fs.mkdirSync(qaDir, { recursive: true });
+      await evaluate(cdp, `(async () => {
+        const html = window.LINE_ENERGY_REPORTS.reportMarkup("commercial");
+        document.body.classList.add("reportMode");
+        document.body.innerHTML = '<section id="reportView" class="reportView">' + html + '</section>';
+        await Promise.all([...document.images].map((image) => image.decode().catch(() => {})));
+        await document.fonts.ready;
+      })()`);
+      const pdf = await cdp.command("Page.printToPDF", { printBackground: true, paperWidth: 210 / 25.4, paperHeight: 297 / 25.4 });
+      fs.writeFileSync(path.join(qaDir, "deye-15k-commercial.pdf"), Buffer.from(pdf.data, "base64"));
+    }
+    if (process.env.LINE_ENERGY_TOOLBAR_QA === "1") {
+      const qaDir = path.join(root, "tmp", "toolbar-archive-qa");
+      fs.mkdirSync(qaDir, { recursive: true });
+      for (const width of [1440, 1024, 760, 390]) {
+        await cdp.command("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        await evaluate(cdp, `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+        const layout = await evaluate(cdp, `(() => {
+          window.scrollTo(0, 0);
+          document.getElementById("archiveCloseBtn").click();
+          const bar = document.querySelector(".topbar");
+          const nodes = [...bar.querySelectorAll(".actions > button, .reportModeCard, .topbarCheck")];
+          const rects = nodes.map((node) => node.getBoundingClientRect());
+          return {
+            count: nodes.length,
+            rows: new Set(rects.map((rect) => Math.round(rect.top))).size,
+            equal: rects.every((rect) => Math.abs(rect.height - 48) < 0.1 && Math.abs(rect.width - rects[0].width) < 0.5),
+            fits: bar.scrollWidth <= bar.clientWidth + 1 && rects.every((rect) => rect.left >= 0 && rect.right <= innerWidth) &&
+              nodes.every((node) => node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1),
+            height: bar.getBoundingClientRect().height,
+          };
+        })()`);
+        assert.equal(layout.count, 8);
+        assert.equal(layout.rows, width > 600 ? 2 : 4);
+        assert.equal(layout.equal, true, "toolbar sizes at " + width);
+        assert.equal(layout.fits, true, "toolbar overflow at " + width);
+        const clip = { x: 0, y: 0, width, height: layout.height, scale: 1 };
+        const hidden = await cdp.command("Page.captureScreenshot", { format: "png", clip });
+        fs.writeFileSync(path.join(qaDir, "toolbar-" + width + "-hidden.png"), Buffer.from(hidden.data, "base64"));
+        await evaluate(cdp, `(async () => {
+          document.getElementById("archiveToggleBtn").click();
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          if (document.getElementById("proposalArchivePanel").hidden) throw new Error("Archive did not reopen");
+        })()`);
+        const visible = await cdp.command("Page.captureScreenshot", { format: "png", clip });
+        fs.writeFileSync(path.join(qaDir, "toolbar-" + width + "-visible.png"), Buffer.from(visible.data, "base64"));
+      }
+      await cdp.command("Emulation.clearDeviceMetricsOverride");
+      console.log("Toolbar and archive screenshots saved to tmp/toolbar-archive-qa");
+    }
     if (process.env.LINE_ENERGY_TERMS_QA === "1") {
       await evaluate(cdp, `(() => {
         const change = (id, value) => {

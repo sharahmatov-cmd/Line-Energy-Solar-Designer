@@ -37,13 +37,19 @@ body {
 }
 
 .topbar {
-  display: flex;
-  justify-content: space-between;
-  gap: 24px;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
   padding: 20px 28px;
   background: #10252e;
   color: #fff;
+}
+
+.topbar > div {
+  width: 100%;
+  max-width: 1084px;
+  min-width: 0;
+  margin: 0 auto;
 }
 
 h1,
@@ -68,26 +74,46 @@ h2 {
 }
 
 .actions {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: 100%;
+  max-width: 1084px;
   gap: 10px;
-  align-items: center;
-  flex-wrap: nowrap;
+  align-items: stretch;
+}
+
+.actions > .exportStatus,
+.actions > .cabinetAccount {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.actions > .exportStatus:empty {
+  display: none;
 }
 
 .actions > button,
 .reportModeCard,
 .topbarCheck {
-  min-height: 38px;
-  min-width: 104px;
+  display: flex;
+  align-items: center;
+  height: 48px;
+  min-width: 0;
+  width: 100%;
   justify-content: center;
-  padding: 9px 14px;
+  margin: 0;
+  padding: 8px 12px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: var(--accent);
   color: #fff;
   font-size: 12px;
   font-weight: 700;
-  line-height: 1;
+  line-height: 1.25;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .actions > button:hover,
@@ -97,10 +123,7 @@ h2 {
 }
 
 .reportFormatControl {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  max-width: none;
+  display: contents;
 }
 
 .reportFormatTitle {
@@ -111,21 +134,30 @@ h2 {
   display: flex;
   align-items: center;
   gap: 6px;
-  white-space: nowrap;
   cursor: pointer;
 }
 
 .reportModeCard input {
   margin: 0;
+  flex-shrink: 0;
+}
+
+.reportModeCard input,
+.topbarCheck input {
+  width: 14px;
+  height: 14px;
+  min-height: 14px;
+  padding: 0;
 }
 
 .reportModeCard span {
   display: block;
+  min-width: 0;
 }
 
 .reportModeCard strong {
   font-size: 12px;
-  line-height: 1;
+  line-height: 1.25;
 }
 
 .reportModeCard small {
@@ -141,12 +173,12 @@ h2 {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  white-space: nowrap;
   cursor: pointer;
 }
 
 .topbarCheck input {
   margin: 0;
+  flex-shrink: 0;
 }
 
 .generatorControls {
@@ -1998,18 +2030,17 @@ footer {
   }
 }
 
-@media (max-width: 520px) {
-  .topbar,
+@media (max-width: 600px) {
+  .topbar {
+    padding: 16px;
+  }
+
   .actions {
-    flex-wrap: wrap;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
 
-  .reportFormatControl {
-    order: 3;
-    width: 100%;
-    flex-wrap: wrap;
-  }
-
+@media (max-width: 520px) {
   .tariffInputs {
     grid-template-columns: 1fr;
   }
