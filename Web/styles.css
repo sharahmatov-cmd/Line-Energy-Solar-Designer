@@ -353,6 +353,63 @@ button:hover {
   page-break-inside: avoid;
 }
 
+.completedProjectsPanel {
+  grid-column: 1 / -1;
+  order: 14;
+}
+
+.completedProjectsPreview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 12px;
+}
+
+.completedProjectsPreview figure,
+.completedProjectsGallery figure {
+  margin: 0;
+  min-width: 0;
+}
+
+.completedProjectsPreview img {
+  display: block;
+  width: 100%;
+  height: 160px;
+  object-fit: contain;
+}
+
+.reportSection[data-report-section="completedProjects"] {
+  break-before: page;
+  page-break-before: always;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.reportSection[data-report-section="completedProjects"] h2 {
+  margin-top: 0;
+}
+
+.completedProjectsGallery {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-rows: repeat(2, 100mm);
+  gap: 4mm;
+}
+
+.completedProjectsGallery figure {
+  grid-column: span 2;
+}
+
+.completedProjectsGallery figure:nth-child(n + 4) {
+  grid-column: span 3;
+}
+
+.completedProjectsGallery img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
 .commercialCover {
   position: relative;
   isolation: isolate;
@@ -2052,6 +2109,20 @@ footer {
 
   .grid2 {
     grid-template-columns: 1fr;
+  }
+}
+
+@media screen and (max-width: 600px) {
+  .completedProjectsGallery {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: none;
+    grid-auto-rows: 220px;
+    gap: 12px;
+  }
+
+  .completedProjectsGallery figure,
+  .completedProjectsGallery figure:nth-child(n + 4) {
+    grid-column: span 1;
   }
 }
 

@@ -97,6 +97,13 @@
     { key: "appendix", selector: ".appendixPanel", label: "памятка и FAQ" },
     { key: "economics", selector: ".economics", label: "экономика" },
   ];
+  const completedProjectPhotos = [
+    ["installation-1.jpg", "Инвертор Deye и напольная аккумуляторная батарея"],
+    ["installation-2.jpg", "Установка инвертора и аккумулятора рядом с электрощитом"],
+    ["installation-3.jpg", "Инвертор Deye с двумя аккумуляторными батареями"],
+    ["installation-4.jpg", "Инвертор Deye с тремя аккумуляторами и распределительным щитом"],
+    ["installation-5.jpg", "Система резервного питания с инвертором и аккумулятором"],
+  ];
   const proposalTermFields = [
     ["deliveryTime", "termsDeliveryTime"], ["installationTime", "termsInstallationTime"],
     ["paymentTerms", "termsPayment"], ["equipmentWarranty", "termsEquipmentWarranty"],
@@ -988,7 +995,8 @@
 
   function restoreControlValues(values = {}, createdAt = null) {
     Object.entries({ printBackupSummary: true, printBackupAppliances: true, printBackupScenarios: false,
-      printBackupComparison: false, printBackupAdvice: false, printReport_batteryRuntime: true }).forEach(([id, checked]) => {
+      printBackupComparison: false, printBackupAdvice: false, printReport_batteryRuntime: true,
+      printCompletedProjects: true }).forEach(([id, checked]) => {
       if (!values[id] && byId(id)) byId(id).checked = checked;
     });
     const applyValue = (node, state) => {
@@ -5170,6 +5178,7 @@
       "winterRecommendation",
       "termsWarranty",
       "contacts",
+      "completedProjects",
     ],
     engineering: [
       "engineeringCover",
@@ -5959,6 +5968,16 @@
     return `<h2>Условия и гарантии</h2>${reportTableHtml(["Условие", "Описание"], printedRows, [])}`;
   }
 
+  function completedProjectsPhotosMarkup() {
+    return completedProjectPhotos.map(([file, description]) => `<figure>
+      <img src="${escapeHtml(projectAsset(`assets/completed-projects/${file}`))}" alt="${escapeHtml(description)}" width="960" height="1280">
+    </figure>`).join("");
+  }
+
+  function completedProjectsMarkup() {
+    return `<h2>Примеры выполненных работ</h2><div class="completedProjectsGallery">${completedProjectsPhotosMarkup()}</div>`;
+  }
+
   function contactsMarkup() {
     const cfg = reportConfig();
     if (cfg.printCompanyContacts === false) return "";
@@ -6067,6 +6086,7 @@
       winterRecommendation: () => winterRecommendationMarkup(state),
       termsWarranty: () => termsWarrantyMarkup(state),
       contacts: () => contactsMarkup(),
+      completedProjects: () => completedProjectsMarkup(),
       engineeringCover: () => engineeringCoverMarkup(state, now),
       inputData: () => reportInputsMarkup(state),
       compatibilityChecks: () => compatibilityChecksMarkup(state),
@@ -6105,9 +6125,10 @@
       : reportModeOrders.engineering.filter((key) => key !== "faq");
     if (normalized === "full") {
       return [
-        ...reportOrderForState(reportModeOrders.commercial, state),
+        ...reportOrderForState(reportModeOrders.commercial, state).filter((key) => key !== "completedProjects"),
         "engineeringCover",
         ...reportOrderForState(engineeringOrder, state).filter((key) => key !== "engineeringCover"),
+        "completedProjects",
       ].map((key) => reportSectionMarkup(key, state, context)).join("");
     }
     const order = reportOrderForState(normalized === "engineering" ? engineeringOrder : reportModeOrders[normalized], state);
@@ -6201,7 +6222,19 @@
     `;
     document.body.appendChild(report);
     document.body.classList.add("reportMode");
-    byId("reportPrintBtn").addEventListener("click", () => window.print());
+    let printPending = false;
+    const printWhenReady = async () => {
+      if (printPending) return;
+      printPending = true;
+      try {
+        await Promise.all([...report.querySelectorAll("img")].map((image) => image.decode().catch(() => {})));
+        await document.fonts.ready;
+        if (report.isConnected && document.body.classList.contains("reportMode")) window.print();
+      } finally {
+        printPending = false;
+      }
+    };
+    byId("reportPrintBtn").addEventListener("click", printWhenReady);
     byId("reportBackBtn").addEventListener("click", () => {
       document.body.classList.remove("reportMode");
       report.remove();
@@ -6209,7 +6242,7 @@
     els.exportStatus.textContent = state?.validationStatus === "ERROR"
       ? "Отчет открыт как черновой. Есть ошибки: окончательное КП заблокировано до корректировки."
       : "Отчет открыт на этой странице. Нажмите «Печать / Сохранить PDF».";
-    setTimeout(() => window.print(), 300);
+    setTimeout(printWhenReady, 300);
   }
 
   window.LINE_ENERGY_REPORTS = {
@@ -6761,6 +6794,7 @@
       els.dayShare.value = 65;
       els.mountingReserve.value = 10;
       if (els.includeDayNightBenefit) els.includeDayNightBenefit.checked = true;
+      if (byId("printCompletedProjects")) byId("printCompletedProjects").checked = true;
       if (els.includeMicrogenerationBenefit) els.includeMicrogenerationBenefit.checked = false;
       if (els.hasBidirectionalMetering) els.hasBidirectionalMetering.checked = false;
       if (els.hasMicrogenerationConnection) els.hasMicrogenerationConnection.checked = false;
@@ -6839,6 +6873,7 @@
       restoreProposalTerms();
       resetLayoutSlopes();
       renderAppendixPanel();
+      byId("completedProjectsPreview").innerHTML = completedProjectsPhotosMarkup();
       addReportToggles();
       addCollapseToggles();
       updateRoofMainTiltLabel();

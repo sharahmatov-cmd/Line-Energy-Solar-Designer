@@ -215,7 +215,7 @@ const batteryCatalogExpression = `
 `;
 
 const renamedBatteryExpression = `
-(() => {
+(async () => {
   localStorage.setItem("lineEnergyProposalArchive", JSON.stringify([{
     id: "renamed-battery-proposal", number: "LE-RENAME",
     controls: {
@@ -237,14 +237,20 @@ const renamedBatteryExpression = `
     quantity: document.querySelector('#estimateTable input[data-row-id="battery"][data-field="qty"]').value === "3",
     price: document.querySelector('#estimateTable input[data-row-id="battery"][data-field="unitPrice"]').value === "234567",
     report: report.textContent.includes("51V 314 Ah ячейки RJEtech") && !report.textContent.includes("ячейки EVE"),
-    photo: report.innerHTML.includes("eve-cells-51v-314ah.jpg"),
+    photo: report.innerHTML.includes("rjetech-51v-314ah.jpg"),
     specs: report.textContent.includes("48,0") || report.textContent.includes("48 кВт·ч"),
     batteryDescription: report.textContent.includes("RJEtech LFP314Ah-0.5P") && report.textContent.includes("паспорту готовой батареи"),
+    compatibility: report.textContent.includes("инверторами разных производителей") &&
+      report.textContent.includes("АКБ класса 48/51 В") &&
+      document.getElementById("batterySpecsTable").textContent.includes("совместимость конкретной модели проверяется"),
     physicalPackData: report.textContent.includes("Масса одной АКБ") && report.textContent.includes("125 кг") &&
       report.textContent.includes("Габариты одной АКБ") && report.textContent.includes("44 × 27 × 84 см"),
     separateCellSpecs: document.getElementById("batterySpecsTable").textContent.includes("Ресурс ячейки (не готовой АКБ)") &&
       document.getElementById("batterySpecsTable").textContent.includes("8 000 циклов"),
   };
+  const photo = document.getElementById("batteryPhoto");
+  await photo.decode();
+  result.photoDecoded = photo.naturalWidth === 1024 && photo.naturalHeight === 1280;
   document.getElementById("resetBtn").click();
   return result;
 })()
@@ -644,6 +650,91 @@ const dailyBackupExpression = `
 })()
 `;
 
+const completedProjectsExpression = `
+(async () => {
+  const get = (id) => document.getElementById(id);
+  const checkbox = get("printCompletedProjects");
+  const selector = '[data-report-section="completedProjects"]';
+  const report = (mode = "commercial") => {
+    const node = document.createElement("div");
+    node.innerHTML = window.LINE_ENERGY_REPORTS.reportMarkup(mode);
+    return node;
+  };
+  const waitFor = async (predicate) => {
+    const deadline = Date.now() + 5000;
+    while (!predicate()) {
+      if (Date.now() > deadline) throw new Error("Completed projects timeout");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+  const lastSectionIsGallery = (node) => [...node.querySelectorAll("[data-report-section]")].at(-1)?.matches(selector);
+  const preview = [...get("completedProjectsPreview").querySelectorAll("img")];
+  await Promise.all(preview.map((image) => image.decode()));
+  const result = {
+    enabledByDefault: checkbox.checked,
+    fullWidthPanel: Math.abs(get("completedProjectsPanel").getBoundingClientRect().width - document.querySelector(".inputs").getBoundingClientRect().width) < 1,
+    panelAtEnd: get("completedProjectsPanel").getBoundingClientRect().top > get("proposalTermsPanel").getBoundingClientRect().top,
+    preview: preview.length === 5 && preview.every((image) => image.naturalWidth >= 720 && image.naturalHeight === 1280),
+    lastCommercialPage: lastSectionIsGallery(report()),
+    lastFullPage: lastSectionIsGallery(report("full")),
+    notInEngineering: !report("engineering").querySelector(selector),
+  };
+  const photos = [...report().querySelectorAll(selector + " img")];
+  await Promise.all(photos.map((image) => image.decode()));
+  result.reportPhotos = photos.length === 5 && new Set(photos.map((image) => image.src)).size === 5;
+  checkbox.checked = false;
+  result.disabled = !report().querySelector(selector) && !report("full").querySelector(selector);
+  get("saveProposalBtn").click();
+  await waitFor(() => !get("saveProposalBtn").disabled);
+  const saved = JSON.parse(localStorage.getItem("lineEnergyProposalArchive")).find((item) => item.controls?.printCompletedProjects?.checked === false);
+  result.archiveSaved = !!saved;
+  checkbox.checked = true;
+  document.querySelector('[data-proposal-id="' + saved.id + '"][data-proposal-action="open"]').click();
+  await waitFor(() => !get("saveProposalBtn").disabled);
+  result.archiveRestored = !checkbox.checked && !report().querySelector(selector);
+  const legacy = JSON.parse(JSON.stringify(saved));
+  legacy.id = "legacy-gallery-default";
+  delete legacy.controls.printCompletedProjects;
+  localStorage.setItem("lineEnergyProposalArchive", JSON.stringify([legacy]));
+  get("archiveCloseBtn").click();
+  get("archiveToggleBtn").click();
+  await waitFor(() => !get("saveProposalBtn").disabled);
+  document.querySelector('[data-proposal-id="legacy-gallery-default"][data-proposal-action="open"]').click();
+  await waitFor(() => !get("saveProposalBtn").disabled);
+  result.legacyDefault = checkbox.checked;
+
+  const originalDecode = HTMLImageElement.prototype.decode;
+  const originalPrint = window.print;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let prints = 0;
+  let loadedAtPrint = false;
+  try {
+    HTMLImageElement.prototype.decode = async function () {
+      await originalDecode.call(this);
+      if (this.src.includes("completed-projects/")) await gate;
+    };
+    window.print = () => {
+      prints++;
+      loadedAtPrint = [...get("reportView").querySelectorAll(selector + " img")].every((image) => image.complete && image.naturalWidth > 0);
+    };
+    window.LINE_ENERGY_REPORTS.exportReport("commercial");
+    get("reportPrintBtn").click();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    result.printWaits = prints === 0;
+    release();
+    await waitFor(() => prints > 0);
+    result.printLoaded = prints === 1 && loadedAtPrint;
+  } finally {
+    release();
+    HTMLImageElement.prototype.decode = originalDecode;
+    window.print = originalPrint;
+    get("reportBackBtn")?.click();
+  }
+  return result;
+})()
+`;
+
 const deyeSg05PhotoExpression = `
 (async () => {
   const get = (id) => document.getElementById(id);
@@ -950,6 +1041,62 @@ const storageEnergyExpression = `
     for (const [key, value] of Object.entries(proposalTerms)) assert.equal(value, true, "proposal terms: " + key);
     const sg05Photos = await evaluate(cdp, deyeSg05PhotoExpression);
     assert.equal(sg05Photos.allFiveModels, true, "SG05LP3 real photos in catalog and commercial report");
+    const completedProjects = await evaluate(cdp, completedProjectsExpression);
+    for (const [key, value] of Object.entries(completedProjects)) assert.equal(value, true, "completed projects: " + key);
+    if (process.env.LINE_ENERGY_PROJECT_GALLERY_QA === "1") {
+      const qaDir = path.join(root, "tmp", "completed-projects-qa");
+      fs.mkdirSync(qaDir, { recursive: true });
+      await cdp.command("Page.navigate", { url: appUrl });
+      await waitForApp(cdp);
+      await evaluate(cdp, `(() => {
+        const change = (id, value) => {
+          const node = document.getElementById(id);
+          node.value = value;
+          node.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        change("systemMode", "backup");
+        change("inverterBrand", "Deye");
+        change("inverterType", "hybrid");
+        change("inverterPhase", "three-phase");
+        change("inverter", "SUN-15K-SG05LP3-EU-SM2");
+        change("battery", "51V 314 Ah ячейки RJEtech");
+        change("batteryQty", "1");
+      })()`);
+      for (const width of [1440, 390]) {
+        await cdp.command("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        await evaluate(cdp, `document.getElementById("completedProjectsPanel").scrollIntoView({ block: "start" })`);
+        await evaluate(cdp, `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+        const fits = await evaluate(cdp, `(() => {
+          const panel = document.getElementById("completedProjectsPanel");
+          return panel.scrollWidth <= panel.clientWidth + 1 && [...panel.querySelectorAll("img")].every((image) => image.naturalWidth > 0);
+        })()`);
+        assert.equal(fits, true, "gallery overflow at " + width);
+        const screenshot = await cdp.command("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(path.join(qaDir, "preview-" + width + ".png"), Buffer.from(screenshot.data, "base64"));
+      }
+      await cdp.command("Emulation.clearDeviceMetricsOverride");
+      await evaluate(cdp, `(() => {
+        const checkbox = document.getElementById("printCompletedProjects");
+        checkbox.checked = true;
+        window.galleryQaReports = {
+          commercial: window.LINE_ENERGY_REPORTS.reportMarkup("commercial"),
+          full: window.LINE_ENERGY_REPORTS.reportMarkup("full"),
+        };
+        checkbox.checked = false;
+        window.galleryQaReports.disabled = window.LINE_ENERGY_REPORTS.reportMarkup("commercial");
+      })()`);
+      for (const mode of ["disabled", "commercial", "full"]) {
+        await evaluate(cdp, `(async () => {
+          document.body.classList.add("reportMode");
+          document.body.innerHTML = '<section id="reportView" class="reportView">' + window.galleryQaReports[${JSON.stringify(mode)}] + '</section>';
+          await Promise.all([...document.images].map((image) => image.decode().catch(() => {})));
+          await document.fonts.ready;
+        })()`);
+        console.log("Printing completed projects QA: " + mode);
+        const pdf = await cdp.command("Page.printToPDF", { printBackground: true, paperWidth: 210 / 25.4, paperHeight: 297 / 25.4 });
+        fs.writeFileSync(path.join(qaDir, mode + ".pdf"), Buffer.from(pdf.data, "base64"));
+      }
+    }
     if (process.env.LINE_ENERGY_SG05_PHOTO_QA === "1") {
       const qaDir = path.join(root, "tmp", "deye-sg05-photo-qa");
       fs.mkdirSync(qaDir, { recursive: true });
