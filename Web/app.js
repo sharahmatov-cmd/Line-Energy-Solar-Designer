@@ -2136,7 +2136,7 @@
     const type = systemType;
     const showPayback = type === "grid";
     const monthly = monthKeys.map((key) => standard.annual * num(rows.monthlyProfile[key]) / 100);
-    const surplus = buildSurplusMetrics(monthly, num(els.monthlyConsumption.value), tariffValues.export);
+    const surplus = buildSurplusMetrics(monthly, num(els.monthlyConsumption.value), tariffValues.export, equipment.selectedInverter);
     const winter = buildWinterMetrics(standard.annual, rows.monthlyProfile, num(els.monthlyConsumption.value));
     const estimate = buildEstimate(standard, effectiveRows, true, equipment, stringConfiguration, generatorCharging);
     const backupEstimateMessages = backupEstimateWarnings(systemType, estimate);
@@ -2339,18 +2339,18 @@
     if (inputs.some((input) => input.label === previous)) {
       els.layoutPvInput.value = previous;
     }
-    const mpptCount = Math.max(1, Math.floor(num(effective.mppt_count, 1)));
+    const mpptCount = Math.floor(num(effective.mppt_count));
     const perMppt = stringsPerMpptArray(effective);
     const groups = perMppt.map((count, index) => {
       const labels = Array.from({ length: count }, (_, inputIndex) => count > 1 ? `PV ${index + 1}.${inputIndex + 1}` : `PV ${index + 1}`);
-      return `<div><span>MPPT ${index + 1}</span><strong>${labels.join(", ")}</strong></div>`;
+      return `<div><span>${mpptCount > 0 ? `MPPT ${index + 1}` : "Условный PV-вход"}</span><strong>${labels.join(", ")}</strong></div>`;
     }).join("");
     const range = `${effective.mppt_voltage_min_v || "?"}-${effective.mppt_voltage_max_v || "?"} В`;
     const current = effective.max_input_current_per_mppt_a ? `${effective.max_input_current_per_mppt_a} А` : "Нет подтвержденных данных";
     els.layoutMpptInfo.innerHTML = `
       <div class="mpptSummary">
         <strong>${equipmentName(effective)}</strong>
-        <span>${mpptCount} MPPT · входы: ${inputs.map((input) => input.label).join(", ")} · диапазон ${range} · ток MPPT ${current}</span>
+        <span>${mpptCount > 0 ? `${mpptCount} MPPT` : "Количество MPPT не подтверждено; схема входов условная"} · входы: ${inputs.map((input) => input.label).join(", ")} · диапазон ${range} · ток MPPT ${current}</span>
       </div>
       <div class="mpptInputs">${groups}</div>
     `;
@@ -2407,13 +2407,14 @@
     };
   }
 
-  function buildSurplusMetrics(monthlyGeneration, monthlyConsumption, exportTariff) {
+  function buildSurplusMetrics(monthlyGeneration, monthlyConsumption, exportTariff, inverter) {
     const monthly = monthlyGeneration.map((value) => Math.max(0, num(value) - num(monthlyConsumption)));
     const annualKwh = monthly.reduce((sum, value) => sum + value, 0);
     const microgenerationEnabled = !!els.includeMicrogenerationBenefit?.checked;
     const hasBidirectionalMetering = !!els.hasBidirectionalMetering?.checked;
     const hasMicrogenerationConnection = !!els.hasMicrogenerationConnection?.checked;
-    const canSellToGrid = microgenerationEnabled && hasBidirectionalMetering && hasMicrogenerationConnection;
+    const gridExportUnsupported = inverter?.supports_grid_export === "false";
+    const canSellToGrid = !gridExportUnsupported && microgenerationEnabled && hasBidirectionalMetering && hasMicrogenerationConnection;
     return {
       monthly,
       annualKwh,
@@ -2423,6 +2424,7 @@
       hasBidirectionalMetering,
       hasMicrogenerationConnection,
       canSellToGrid,
+      gridExportUnsupported,
     };
   }
 
@@ -4264,6 +4266,11 @@
       ...(battery.requires_datasheet === "true" ? [["Подтверждение характеристик", "UNKNOWN — нет подтверждённого даташита", ""]] : []),
       ["Серия", battery.series || "Нет подтвержденных данных", ""],
       ["Химия", battery.chemistry || "Нет подтвержденных данных", ""],
+      ...(battery.cell_model ? [["Ячейки", battery.cell_model, "Данные ячеек не заменяют паспорт готовой АКБ"]] : []),
+      ...(battery.cell_nominal_voltage_v ? [["Напряжение одной ячейки", specValue(battery.cell_nominal_voltage_v, " В"), "Не напряжение готовой АКБ"]] : []),
+      ...(battery.cell_cycle_life ? [["Ресурс ячейки (не готовой АКБ)", `${fmt(num(battery.cell_cycle_life))} циклов`, "По спецификации ячейки; не гарантия ресурса аккумуляторной сборки"]] : []),
+      ...(battery.cell_charge_discharge_rate ? [["Заряд / разряд ячейки", battery.cell_charge_discharge_rate, "Ток готовой АКБ определяется в том числе ограничениями BMS"]] : []),
+      ...(battery.cell_temperature_range ? [["Температуры для ячеек", battery.cell_temperature_range, "Условия эксплуатации готовой сборки требуют подтверждения"]] : []),
       ["Номинальная энергия", specValue(battery.nominal_energy_kwh, " кВт·ч"), ""],
       ["Полезная энергия", specValue(battery.usable_energy_kwh, " кВт·ч"), ""],
       ["Напряжение", battery.voltage_range_v ? `${battery.nominal_voltage_v || "Нет подтвержденных данных"} В (${battery.voltage_range_v})` : specValue(battery.nominal_voltage_v, " В"), ""],
@@ -4273,7 +4280,7 @@
       ["Циклы", cycleText, battery.cycle_life_note || ""],
       ["Связь / BMS", [battery.communication, battery.bms].filter(Boolean).join(" / ") || "Нет подтвержденных данных", ""],
       ["Совместимость", battery.compatibility || "Нет подтвержденных данных", ""],
-      ["Габариты", battery.dimensions_mm || "Нет подтвержденных данных", ""],
+      ["Габариты", battery.dimensions_label || battery.dimensions_mm || "Нет подтвержденных данных", ""],
       ["Вес", battery.weight_kg ? `${battery.weight_kg} кг` : "Нет подтвержденных данных", ""],
       ...(battery.packaging_description ? [["Упаковка (не габариты оборудования)", battery.packaging_description, ""]] : []),
       ...(battery.accessory_model ? [["Отдельный комплект аксессуаров", `${battery.accessory_model}; не является дополнительной АКБ`, ""]] : []),
@@ -4392,6 +4399,9 @@
       ...(effectiveInverter.price_rub ? [["Цена по каталогу", `${money(num(effectiveInverter.price_rub))} · по данным пользователя от ${formatDateRu(effectiveInverter.price_date)}`, ""]] : []),
       ...(effectiveInverter.datasheet_url ? [["Даташит", inverterDatasheetLinks(effectiveInverter), ""]] : []),
       ...(effectiveInverter.max_pv_charge_current_a ? [["Ток заряда АКБ от солнечных панелей", `${specValue(effectiveInverter.max_pv_charge_current_a, " А")}${effectiveInverter.pv_charge_current_tolerance_a ? ` ± ${specValue(effectiveInverter.pv_charge_current_tolerance_a, " А")}` : ""}`, ""]] : []),
+      ...(effectiveInverter.max_ac_charge_current_a ? [["Ток заряда АКБ от сети / генератора", specValue(effectiveInverter.max_ac_charge_current_a, " А"), ""]] : []),
+      ...(effectiveInverter.max_combined_charge_current_a ? [["Суммарный ток заряда АКБ (AC + PV)", specValue(effectiveInverter.max_combined_charge_current_a, " А"), ""]] : []),
+      ...(effectiveInverter.has_side_breakers === "false" ? [["Боковой блок автоматов", "Нет; стандартный корпус 03A", ""]] : []),
       ...(effectiveInverter.bypass_power_w ? [["Мощность обходного контура", specValue(effectiveInverter.bypass_power_w, " Вт"), ""]] : []),
       ...(effectiveInverter.bypass_current_a ? [["Ток обходного контура", specValue(effectiveInverter.bypass_current_a, " А"), ""]] : []),
       ...(effectiveInverter.wifi_supported === "true" ? [["Wi-Fi", "Модуль Wi-Fi", ""]] : []),
@@ -4767,6 +4777,8 @@
     const amount = canSell ? `<div class="surplusAmount">${money(revenue)}</div>` : "";
     const note = canSell
       ? `Расчёт по тарифу продажи ${fmt(tariff, 2)} ₽/кВт·ч. Учитывается только генерация выше введённого месячного потребления.`
+      : surplus?.gridExportUnsupported
+      ? "Выбранный инвертор не поддерживает отдачу энергии в сеть. Для продажи излишков потребуется другое совместимое оборудование; оформление микрогенерации само по себе эту возможность не добавляет."
       : "При дальнейшем оформлении микрогенерации появится возможность учитывать и продавать излишки солнечной энергии.";
     return `<div class="surplusCard">
       <span>${title}</span>
@@ -4784,7 +4796,8 @@
   function tariffEfficiencyMarkup(state) {
     const options = state?.benefitOptions || {};
     const showDayNight = options.includeDayNightBenefit !== false;
-    const showMicrogeneration = options.includeMicrogenerationBenefit && options.hasBidirectionalMetering && options.hasMicrogenerationConnection;
+    const gridExportUnsupported = state?.selectedInverter?.supports_grid_export === "false";
+    const showMicrogeneration = !gridExportUnsupported && options.includeMicrogenerationBenefit && options.hasBidirectionalMetering && options.hasMicrogenerationConnection;
     if (!showDayNight && !showMicrogeneration) return "";
     const microgenerationText = showMicrogeneration
       ? `<div class="tariffExample">
@@ -4792,6 +4805,8 @@
           <p>В одном из реализованных сценариев применение дифференцированного тарифа увеличило расчётную цену продажи дневных излишков примерно с 5,1 до 7 ₽/кВт·ч.</p>
           <p class="tariffNote">Точная стоимость покупки излишков зависит от региона, гарантирующего поставщика, тарифной зоны и условий договора микрогенерации.</p>
         </div>`
+      : gridExportUnsupported
+      ? `<p class="tariffNote">Выбранный инвертор не поддерживает отдачу энергии в сеть. Доход от продажи излишков не рассчитывается.</p>`
       : `<p class="tariffNote">При дальнейшем оформлении микрогенерации появится возможность учитывать и продавать излишки солнечной энергии.</p>`;
     return `<div class="tariffEfficiency">
       <h3>Как система использует тарифы эффективнее</h3>
@@ -4802,7 +4817,7 @@
           <ul>
             <li>питание нагрузок от солнечных панелей;</li>
             <li>заряд аккумуляторов;</li>
-            <li>передача излишков в сеть.</li>
+            <li>${gridExportUnsupported ? "ограничение генерации при избытке энергии." : "передача излишков в сеть."}</li>
           </ul>
         </div>
         <div>
@@ -5505,7 +5520,7 @@
         "Днём солнечные панели покрывают потребление объекта в период более высокой стоимости электроэнергии. Ночью электромобиль, аккумуляторы и управляемые нагрузки можно заряжать по более низкому тарифу.",
       ]);
     }
-    if (!isBackup && state?.benefitOptions?.includeMicrogenerationBenefit && state?.benefitOptions?.hasBidirectionalMetering && state?.benefitOptions?.hasMicrogenerationConnection) {
+    if (!isBackup && state?.selectedInverter?.supports_grid_export !== "false" && state?.benefitOptions?.includeMicrogenerationBenefit && state?.benefitOptions?.hasBidirectionalMetering && state?.benefitOptions?.hasMicrogenerationConnection) {
       benefits.push([
         "Продажа излишков",
         "После оформления объекта микрогенерации неиспользованная солнечная энергия может передаваться во внешнюю сеть. При дифференцированном учёте дневные излишки могут оплачиваться выгоднее, чем при одноставочном тарифе.",
@@ -5577,6 +5592,9 @@
         ["Модель", equipmentName(state.selectedBattery)],
         ["Количество", `${state.batteryQuantity} шт.`],
         ["Общая ёмкость", `${fmt(batteryEnergyKwh(state), 1)} кВт·ч`],
+        ...(state.selectedBattery.weight_kg ? [["Масса одной АКБ", `${fmt(num(state.selectedBattery.weight_kg), 1)} кг`]] : []),
+        ...(state.selectedBattery.dimensions_label || state.selectedBattery.dimensions_mm
+          ? [["Габариты одной АКБ", state.selectedBattery.dimensions_label || state.selectedBattery.dimensions_mm]] : []),
         ...(state.selectedBattery.description ? [["Описание", state.selectedBattery.description]] : []),
       ]) : "",
     ].filter(Boolean).join("");
@@ -5877,7 +5895,7 @@
   function mpptCalculationMarkup(state) {
     const inputLimit = mpptInputCapacity(state.selectedPanel, state.selectedInverter);
     const rows = [
-      ["Количество MPPT", fmt(num(state.selectedInverter.mppt_count, 1))],
+      ["Количество MPPT", specValue(state.selectedInverter.mppt_count, "")],
       ["Входы/стринги на MPPT", state.selectedInverter.strings_per_mppt || "Нет подтвержденных данных"],
       ["Доступные PV-входы с учётом тока", inputLimit.usableInputs.map((item) => item.label).join(", ") || "Нет подходящих входов"],
       ["Imp проверка", "Imp панели × число параллельных стрингов ≤ max input current MPPT"],

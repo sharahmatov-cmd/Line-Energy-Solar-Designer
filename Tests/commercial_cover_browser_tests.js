@@ -231,6 +231,11 @@ const renamedBatteryExpression = `
     report: report.textContent.includes("51V 314 Ah ячейки RJEtech") && !report.textContent.includes("ячейки EVE"),
     photo: report.innerHTML.includes("eve-cells-51v-314ah.jpg"),
     specs: report.textContent.includes("48,0") || report.textContent.includes("48 кВт·ч"),
+    batteryDescription: report.textContent.includes("RJEtech LFP314Ah-0.5P") && report.textContent.includes("паспорту готовой батареи"),
+    physicalPackData: report.textContent.includes("Масса одной АКБ") && report.textContent.includes("125 кг") &&
+      report.textContent.includes("Габариты одной АКБ") && report.textContent.includes("44 × 27 × 84 см"),
+    separateCellSpecs: document.getElementById("batterySpecsTable").textContent.includes("Ресурс ячейки (не готовой АКБ)") &&
+      document.getElementById("batterySpecsTable").textContent.includes("8 000 циклов"),
   };
   document.getElementById("resetBtn").click();
   return result;
@@ -330,6 +335,49 @@ const embeddedArchiveExpression = `
     else storage.setItem("lineEnergyProposalArchive", previous);
     frame.remove();
   }
+})()
+`;
+
+const fchaoExpression = `
+(async () => {
+  const get = (id) => document.getElementById(id);
+  const change = (id, value) => {
+    get(id).value = value;
+    get(id).dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  get("resetBtn").click();
+  change("inverterBrand", "FCHAO");
+  change("inverterType", "hybrid");
+  change("inverterPhase", "single-phase");
+  change("inverter", "0918KHP-6.2KW-03A");
+  for (const id of ["includeMicrogenerationBenefit", "hasBidirectionalMetering", "hasMicrogenerationConnection"]) {
+    get(id).checked = true;
+    get(id).dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  await get("inverterPhoto").decode();
+  const specs = get("inverterSpecsTable").textContent;
+  const report = document.createElement("div");
+  report.innerHTML = window.LINE_ENERGY_REPORTS.reportMarkup("commercial");
+  const result = {
+    selected: get("inverter").value === "0918KHP-6.2KW-03A" && [...get("inverter").options].some((option) => option.value === "0918KHP-6.2KW-HL"),
+    photo: get("inverterPhoto").naturalWidth === 762 && get("inverterPhoto").getAttribute("src").includes("fchao-0918khp-6-2kw-03a.jpg"),
+    noSideBreakers: specs.includes("Нет; стандартный корпус 03A") && specs.includes("без бокового блока автоматов"),
+    sourceConflict: specs.includes("90 А") && specs.includes("100 А ±5 А") && specs.includes("45–450 В"),
+    pdfLink: !!get("inverterSpecsTable").querySelector('a[href*="0918khp-6-2kw-03a.pdf"]'),
+    unknownMpptCount: get("layoutMpptInfo").textContent.includes("Количество MPPT не подтверждено"),
+    noExportRevenue: get("generationSurplusSummary").textContent.includes("не поддерживает отдачу энергии в сеть") &&
+      !get("generationSurplusSummary").querySelector(".surplusAmount"),
+    noExportPromise: !get("tariffEfficiencyBlock").textContent.includes("передача излишков в сеть") &&
+      !get("tariffEfficiencyBlock").textContent.includes("примерно с 5,1 до 7"),
+    report: report.textContent.includes("0918KHP-6.2KW-03A") && report.textContent.includes("без бокового блока автоматов") &&
+      report.innerHTML.includes("fchao-0918khp-6-2kw-03a.jpg") && !report.textContent.includes("Продажа излишков"),
+  };
+  change("inverter", "0918KHP-6.2KW-HL");
+  await get("inverterPhoto").decode();
+  result.hlUnchanged = get("inverterPhoto").getAttribute("src").includes("fchao-0918khp-6-2kw-hl.jpg") &&
+    get("layoutMpptInfo").textContent.includes("1 MPPT");
+  get("resetBtn").click();
+  return result;
 })()
 `;
 
@@ -649,6 +697,69 @@ const storageEnergyExpression = `
     for (const [key, value] of Object.entries(storage)) assert.equal(value, true, "storage energy: " + key);
     const embeddedArchive = await evaluate(cdp, embeddedArchiveExpression);
     for (const [key, value] of Object.entries(embeddedArchive)) assert.equal(value, true, "embedded archive: " + key);
+    const fchao = await evaluate(cdp, fchaoExpression);
+    for (const [key, value] of Object.entries(fchao)) assert.equal(value, true, "FCHAO 03A: " + key);
+    if (process.env.LINE_ENERGY_RJETECH_QA === "1") {
+      await evaluate(cdp, `(async () => {
+        const change = (id, value) => {
+          const node = document.getElementById(id);
+          node.value = value;
+          node.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        change("battery", "51V 314 Ah ячейки RJEtech");
+        change("batteryQty", "1");
+        await document.getElementById("batteryPhoto").decode();
+      })()`);
+      const qaDir = path.join(root, "tmp", "rjetech-battery-qa");
+      fs.mkdirSync(qaDir, { recursive: true });
+      const clip = await evaluate(cdp, `(() => {
+        const rect = document.querySelector(".batteryGuidePanel").getBoundingClientRect();
+        return { x: rect.x + scrollX, y: rect.y + scrollY, width: rect.width, height: rect.height, scale: 1 };
+      })()`);
+      const screenshot = await cdp.command("Page.captureScreenshot", { format: "png", clip, captureBeyondViewport: true });
+      fs.writeFileSync(path.join(qaDir, "battery-card.png"), Buffer.from(screenshot.data, "base64"));
+      await evaluate(cdp, `(async () => {
+        const html = window.LINE_ENERGY_REPORTS.reportMarkup("commercial");
+        document.body.classList.add("reportMode");
+        document.body.innerHTML = '<section id="reportView" class="reportView">' + html + '</section>';
+        await Promise.all([...document.images].map((image) => image.decode().catch(() => {})));
+        await document.fonts.ready;
+      })()`);
+      const pdf = await cdp.command("Page.printToPDF", { printBackground: true, preferCSSPageSize: true });
+      fs.writeFileSync(path.join(qaDir, "commercial.pdf"), Buffer.from(pdf.data, "base64"));
+      console.log("RJEtech battery catalog screenshot and PDF saved to tmp/rjetech-battery-qa");
+    }
+    if (process.env.LINE_ENERGY_FCHAO_QA === "1") {
+      await evaluate(cdp, `(async () => {
+        const change = (id, value) => {
+          const node = document.getElementById(id);
+          node.value = value;
+          node.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        change("inverterBrand", "FCHAO");
+        change("inverterPhase", "single-phase");
+        change("inverter", "0918KHP-6.2KW-03A");
+        await document.getElementById("inverterPhoto").decode();
+      })()`);
+      const qaDir = path.join(root, "tmp", "fchao-03a-qa");
+      fs.mkdirSync(qaDir, { recursive: true });
+      const clip = await evaluate(cdp, `(() => {
+        const rect = document.querySelector(".inverterSpecs").getBoundingClientRect();
+        return { x: rect.x + scrollX, y: rect.y + scrollY, width: rect.width, height: rect.height, scale: 1 };
+      })()`);
+      const screenshot = await cdp.command("Page.captureScreenshot", { format: "png", clip, captureBeyondViewport: true });
+      fs.writeFileSync(path.join(qaDir, "catalog-card.png"), Buffer.from(screenshot.data, "base64"));
+      await evaluate(cdp, `(async () => {
+        const html = window.LINE_ENERGY_REPORTS.reportMarkup("commercial");
+        document.body.classList.add("reportMode");
+        document.body.innerHTML = '<section id="reportView" class="reportView">' + html + '</section>';
+        await Promise.all([...document.images].map((image) => image.decode().catch(() => {})));
+        await document.fonts.ready;
+      })()`);
+      const pdf = await cdp.command("Page.printToPDF", { printBackground: true, preferCSSPageSize: true });
+      fs.writeFileSync(path.join(qaDir, "commercial.pdf"), Buffer.from(pdf.data, "base64"));
+      console.log("FCHAO 03A catalog screenshot and PDF saved to tmp/fchao-03a-qa");
+    }
     if (process.env.LINE_ENERGY_STORAGE_QA === "1") {
       const qaDir = path.join(root, "tmp", "storage-energy-qa");
       fs.mkdirSync(qaDir, { recursive: true });
