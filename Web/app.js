@@ -91,10 +91,19 @@
     { key: "estimate", selector: ".estimate", label: "смета" },
     { key: "chart", selector: ".chart", label: "график" },
     { key: "batteryGuide", selector: ".batteryGuidePanel", label: "подбор АКБ" },
+    { key: "batteryRuntime", selector: ".backupAutonomyPanel", label: "автономность АКБ" },
     { key: "generatorCharging", selector: ".generatorChargingPanel", label: "подзарядка АКБ от генератора" },
+    { key: "termsWarranty", selector: ".proposalTermsPanel", label: "условия и гарантии" },
     { key: "appendix", selector: ".appendixPanel", label: "памятка и FAQ" },
     { key: "economics", selector: ".economics", label: "экономика" },
   ];
+  const proposalTermFields = [
+    ["deliveryTime", "termsDeliveryTime"], ["installationTime", "termsInstallationTime"],
+    ["paymentTerms", "termsPayment"], ["equipmentWarranty", "termsEquipmentWarranty"],
+    ["installationWarranty", "termsInstallationWarranty"], ["includedWorks", "termsIncludedWorks"],
+    ["excludedWorks", "termsExcludedWorks"], ["surveyRequired", "termsSurvey"],
+  ];
+  let proposalTermsMode = null;
   const costPrice = (code, fallback = 0) => {
     const row = (data.costs || []).find((item) => item.code === code);
     return num(row?.unit_price_rub, fallback);
@@ -269,6 +278,10 @@
     batteryChargeCurrentA: byId("batteryChargeCurrentA"),
     houseAverageLoadW: byId("houseAverageLoadW"),
     backupLoadSource: byId("backupLoadSource"),
+    backupAutonomyPanel: byId("backupAutonomyPanel"),
+    backupAverageLoadKw: byId("backupAverageLoadKw"),
+    backupDailyConsumptionKwh: byId("backupDailyConsumptionKwh"),
+    backupRuntimeResult: byId("backupRuntimeResult"),
     dailyBackupSizing: byId("dailyBackupSizing"),
     dailyBackupKwh: byId("dailyBackupKwh"),
     dailyBackupPeakKw: byId("dailyBackupPeakKw"),
@@ -337,7 +350,7 @@
       const label = document.createElement("label");
       label.className = "printToggle";
       label.title = `Добавить раздел «${item.label}» в PDF`;
-      label.innerHTML = `<input type="checkbox" data-report-key="${item.key}" checked> Печатать`;
+      label.innerHTML = `<input id="printReport_${item.key}" type="checkbox" data-report-key="${item.key}" checked> Печатать`;
       title.appendChild(label);
     });
   }
@@ -966,7 +979,11 @@
     return values;
   }
 
-  function restoreControlValues(values = {}) {
+  function restoreControlValues(values = {}, createdAt = null) {
+    Object.entries({ printBackupSummary: true, printBackupAppliances: true, printBackupScenarios: false,
+      printBackupComparison: false, printBackupAdvice: false, printReport_batteryRuntime: true }).forEach(([id, checked]) => {
+      if (!values[id] && byId(id)) byId(id).checked = checked;
+    });
     const applyValue = (node, state) => {
       if (!node || !state) return;
       if (publicEmbed && ["objectAddress", "objectContact"].includes(node.id)) {
@@ -988,6 +1005,7 @@
       if (id !== "battery") applyValue(byId(id), state);
     });
     selectProjectBattery(values.battery?.value ?? els.battery.value);
+    restoreProposalTerms(values, createdAt);
   }
 
   function captureRoofArchiveState() {
@@ -1134,7 +1152,7 @@
     if (estimateOverrides.battery?.equipmentModel) {
       estimateOverrides.battery.equipmentModel = currentBatteryModel(estimateOverrides.battery.equipmentModel);
     }
-    restoreControlValues(proposal.controls);
+    restoreControlValues(proposal.controls, proposal.createdAt);
     restoreRoofArchiveState(proposal.roof);
     if (proposal.reportFormat) {
       const reportInput = Array.from(document.querySelectorAll('input[name="reportModeChoice"]'))
@@ -1434,8 +1452,8 @@
     const enteredDailyKwh = num(els.dailyBackupKwh?.value);
     const dailyAvailable = supportsDailyBackup(systemType) && enteredDailyKwh >= 0.1;
     const requestedSource = els.backupLoadSource?.value || "manual";
-    const source = requestedSource === "daily" && !dailyAvailable ? "manual" : requestedSource;
-    const manualAverageLoadW = num(els.houseAverageLoadW?.value, reportSettings.runtimeReferenceLoadW);
+    const source = requestedSource;
+    const manualAverageLoadW = num(els.houseAverageLoadW?.value);
     const rows = [...(els.backupApplianceTable?.querySelectorAll(".backupLoadRow") || [])].map((row) => {
       const name = row.querySelector(".backupLoadName")?.value?.trim() || "Прибор";
       const watts = num(row.querySelector(".backupLoadWatts")?.value, 0);
@@ -1462,12 +1480,13 @@
     const enabledRows = rows.filter((row) => row.enabled && row.dailyKwh > 0);
     const dailyKwh = enabledRows.reduce((sum, row) => sum + row.dailyKwh, 0);
     const averageLoadW = dailyKwh / 24 * 1000;
-    const dailySizing = source === "daily"
+    const runtimeSettings = backupComparisonSettingsFromUi();
+    const dailySizing = source === "daily" && dailyAvailable
       ? { dailyKwh: enteredDailyKwh, settings: backupComparisonSettingsFromUi() }
       : null;
     const effectiveAverageLoadW = dailySizing
       ? enteredDailyKwh / 24 * 1000
-      : source === "appliances" && averageLoadW > 0 ? averageLoadW : manualAverageLoadW;
+      : source === "appliances" ? averageLoadW : source === "manual" ? manualAverageLoadW : 0;
     return {
       source,
       manualAverageLoadW,
@@ -1477,22 +1496,103 @@
       averageLoadW,
       effectiveAverageLoadW,
       dailySizing,
+      runtimeSettings,
+      valid: effectiveAverageLoadW > 0 && (source !== "daily" || dailyAvailable),
     };
   }
 
   function renderBackupLoadPlan(plan) {
     if (!els.backupLoadSummary || !plan) return;
+    byId("backupApplianceSection").hidden = plan.source !== "appliances";
+    byId("backupManualLoadField").hidden = plan.source !== "manual";
+    byId("backupDailyLoadField").hidden = plan.source !== "daily";
+    if (document.activeElement !== els.backupAverageLoadKw) {
+      els.backupAverageLoadKw.value = els.houseAverageLoadW.value === "" ? "" : num(els.houseAverageLoadW.value) / 1000;
+    }
+    if (document.activeElement !== els.backupDailyConsumptionKwh) els.backupDailyConsumptionKwh.value = els.dailyBackupKwh.value;
     const sourceText = plan.dailySizing
       ? `В расчёте используется суточное потребление ${fmt(plan.dailySizing.dailyKwh, 2)} кВт·ч.`
       : plan.source === "appliances"
       ? "В расчёте используется нагрузка по выбранным приборам."
       : "В расчёте используется ручная средняя нагрузка.";
-    els.backupLoadSummary.innerHTML = [
+    const summaryRows = plan.source === "appliances" ? [
       ["Суточное потребление приборов", `${fmt(plan.dailyKwh, 2)} кВт·ч/сутки`],
       ["Средняя нагрузка по приборам", `${fmt(plan.averageLoadW, 0)} Вт`],
-      ["Нагрузка, принятая в расчёт", `${fmt(plan.effectiveAverageLoadW, 0)} Вт`],
-    ].map(([label, value]) => `<div><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("")
+    ] : [];
+    summaryRows.push(["Нагрузка, принятая в расчёт", plan.valid ? `${fmt(plan.effectiveAverageLoadW / 1000, 3)} кВт` : "Не задана"]);
+    els.backupLoadSummary.innerHTML = summaryRows.map(([label, value]) => `<div><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("")
       + `<p>${escapeHtml(sourceText)}</p>`;
+  }
+
+  function backupRuntimeEstimate(state) {
+    const plan = state?.backupLoadPlan;
+    const loadKw = state?.storageSizing ? state.storageSizing.totalLoadKw : num(plan?.effectiveAverageLoadW) / 1000;
+    const usableEnergyKwh = usefulBatteryEnergyKwh(state);
+    const compatibility = batteryVoltageCompatibility(state);
+    const powerKw = inverterPowerKw(state);
+    let warning = "";
+    if (compatibility.status === "ERROR" || (compatibility.calculationBlocked && !state?.storageSizing?.eligible)) {
+      warning = "Автономность не определена: проверьте параметры и совместимость АКБ с инвертором.";
+    } else if (plan?.valid === false || loadKw <= 0) {
+      warning = "Укажите положительную среднюю нагрузку объекта.";
+    } else if (powerKw > 0 && loadKw > powerKw) {
+      warning = "Средняя нагрузка превышает номинальную мощность инвертора. Время работы не рассчитывается.";
+    } else if (usableEnergyKwh <= 0) {
+      warning = "Выберите АКБ и укажите её количество в смете.";
+    }
+    const hours = warning ? null : state?.storageSizing ? state.storageSizing.runtimeHours : usableEnergyKwh / loadKw;
+    return { loadKw, usableEnergyKwh, hours, warning };
+  }
+
+  function backupRuntimeSummaryRows(state) {
+    const estimate = backupRuntimeEstimate(state);
+    const plan = state.backupLoadPlan;
+    const runtime = state.backupRuntime || {};
+    const rows = [
+      ["Модель АКБ", equipmentName(state.selectedBattery)],
+      ["Количество АКБ по смете", `${fmt(num(state.batteryQuantity))} шт.`],
+      ["Номинальная энергия АКБ", `${fmt(batteryEnergyKwh(state), 2)} кВт·ч`],
+      ["Расчётно доступная энергия нагрузкам", `${fmt(estimate.usableEnergyKwh, 2)} кВт·ч`],
+      ["Средняя нагрузка объекта", plan?.valid ? `${fmt(estimate.loadKw, 3)} кВт` : "Не задана"],
+      ["Потребление за 1 час", plan?.valid ? `${fmt(estimate.loadKw, 3)} кВт·ч` : "Не определено"],
+      ...(plan?.dailySizing ? [["Суточное потребление объекта", `${fmt(plan.dailySizing.dailyKwh, 2)} кВт·ч/сутки`]] : []),
+      ["Ориентировочное время работы", estimate.hours === null ? "Не определено" : `${fmt(estimate.hours, 1)} ч`],
+    ];
+    if (!state.storageSizing) rows.push(
+      ["Минимальный остаток SOC", `${fmt(runtime.minSocReservePercent, 1)} %`],
+      ["КПД преобразования в расчёте", `${fmt(runtime.conversionEfficiencyPercent, 1)} %`],
+      ["Коэффициент эксплуатационного резерва", `${fmt(runtime.operationalReservePercent, 1)} %`]
+    );
+    return rows;
+  }
+
+  function renderBackupAutonomy(state) {
+    els.backupAutonomyPanel.hidden = !supportsDailyBackup(state.systemType);
+    if (els.backupAutonomyPanel.hidden) return;
+    const estimate = backupRuntimeEstimate(state);
+    els.backupAutonomyPanel.querySelectorAll(".backupRuntimeSetting").forEach((label) => { label.hidden = !!state.storageSizing; });
+    byId("backupScenarioContent").hidden = !reportEnabled("backupScenarios");
+    byId("backupComparisonContent").hidden = !reportEnabled("backupComparison");
+    byId("backupAdviceContent").hidden = !reportEnabled("backupAdvice");
+    byId("backupAdviceContent").innerHTML = backupRuntimeAdviceMarkup();
+    els.backupRuntimeResult.innerHTML = reportTableHtml(["Показатель", "Значение"], backupRuntimeSummaryRows(state))
+      + (estimate.warning ? `<p>${escapeHtml(estimate.warning)}</p>` : "")
+      + `<p>Предварительная оценка от полностью заряженной АКБ без подзарядки от сети, солнца или генератора. Фактическое время зависит от заряда, температуры, состояния АКБ и изменения нагрузки. Пусковые токи и распределение по фазам проверяются отдельно.</p>`;
+    els.batteryRuntimeScenarios.innerHTML = hasBatteryReserve(state) ? tableHtml(
+      ["Режим", "Суточное потребление", "Средняя нагрузка", "Время работы"], buildBatteryRuntimeScenarios(state), []) : "";
+    const comparison = batteryComparisonForLoad(state);
+    els.batteryComparisonTable.innerHTML = comparison.rows.length ? tableHtml(comparison.headers, comparison.rows, []) : "";
+  }
+
+  function batteryComparisonForLoad(state) {
+    const estimate = backupRuntimeEstimate(state);
+    const rows = hasBatteryReserve(state) ? state.backupRuntime?.comparisonRows || [] : [];
+    return {
+      headers: ["Конфигурация АКБ", "Номинальная энергия", "Доступная энергия", `Время при нагрузке ${fmt(estimate.loadKw, 3)} кВт`],
+      rows: rows.map((row) => [row.isSelected ? `${row.title} (выбрано)` : row.title,
+        `${fmt(row.nominalEnergyKwh, 2)} кВт·ч`, `${fmt(row.usableEnergyKwh, 2)} кВт·ч`,
+        estimate.hours === null ? "Не определено" : `${fmt(row.usableEnergyKwh / estimate.loadKw, 1)} ч`]),
+    };
   }
 
   function generatorChargingInputFromUi(equipment, systemType, backupLoadPlan = null) {
@@ -1571,7 +1671,8 @@
         dailyConsumptionMaxKwh: num(els.backupNormalMaxKwh?.value, 16),
       },
       base: {
-        ...(backupLoadPlan?.dailySizing ? { title: "По суточному потреблению" } : {}),
+        title: backupLoadPlan?.source === "daily" ? "По суточному потреблению" : "По нагрузке объекта",
+        enabled: backupLoadPlan?.valid !== false,
         averageLoadW: num(backupLoadPlan?.effectiveAverageLoadW, num(els.houseAverageLoadW?.value, reportSettings.runtimeReferenceLoadW)),
       },
       economy: {
@@ -1615,7 +1716,7 @@
     const scenarios = backupRuntimeScenariosFromUi(backupLoadPlan);
     const nominalEnergyKwh = batteryEnergyKwh(state);
     const usableEnergyKwh = usefulBatteryEnergyKwh(state);
-    const dailySettings = backupLoadPlan?.dailySizing?.settings;
+    const dailySettings = backupLoadPlan?.runtimeSettings || backupLoadPlan?.dailySizing?.settings;
     const conversionEfficiencyPercent = dailySettings ? Math.min(100, Math.max(1, num(dailySettings.inverterEfficiencyPercent))) : 100;
     const operationalReservePercent = dailySettings ? Math.min(100, Math.max(1, num(dailySettings.operationalReservePercent))) : 100;
     const energyBeforeLosses = usableEnergyKwh / (conversionEfficiencyPercent / 100) / (operationalReservePercent / 100);
@@ -1650,7 +1751,7 @@
       ? `Проверка генератора: ${status}`
       : `Проверка генератора: ${status}. Проверьте сообщения ниже.`;
     if (result.blocked) {
-      [els.batteryRuntimeScenarios, els.batteryComparisonTable, els.generatorChargingMetrics, els.generatorChargingComparison]
+      [els.generatorChargingMetrics, els.generatorChargingComparison]
         .forEach((node) => { if (node) node.innerHTML = ""; });
       els.generatorChargingMessages.innerHTML = state?.storageSizing?.eligible
         ? `<p>Подзарядка требует подтверждения электрических параметров. Автономность показана отдельно как энергетическая оценка.</p>`
@@ -1658,34 +1759,10 @@
       els.generatorChargingMessages.innerHTML += result.messages.map((message) => `<p>${escapeHtml(message)}</p>`).join("");
       return;
     }
-    if (els.batteryRuntimeScenarios) {
-      els.batteryRuntimeScenarios.innerHTML = tableHtml(
-        ["Режим", "Суточное потребление", "Средняя нагрузка", "Время работы"],
-        buildBatteryRuntimeScenarios(state),
-        []
-      );
-    }
-    if (els.batteryComparisonTable) {
-      const comparisonRows = state?.backupRuntime?.comparisonRows || [];
-      els.batteryComparisonTable.innerHTML = comparisonRows.length
-        ? tableHtml(
-          ["Конфигурация АКБ", "Номинальная энергия", "Полезная энергия", "Обычный режим", "Базовый режим", "Экономичный режим"],
-          comparisonRows.map((row) => [
-            row.isSelected ? `${row.title} (выбрано)` : row.title,
-            `${fmt(row.nominalEnergyKwh, 1)} кВт·ч`,
-            `${fmt(row.usableEnergyKwh, 1)} кВт·ч`,
-            row.normal,
-            row.base,
-            row.economy,
-          ]),
-          []
-        )
-        : "";
-    }
     const metricRows = [
       ["Заряд АКБ", `${fmt(result.dcChargingPowerKw, 2)} кВт DC`],
       ["Нагрузка от генератора на заряд", `${fmt(result.generatorChargingPowerKw, 2)} кВт`],
-      ["Нагрузка дома", `${fmt(result.houseAverageLoadKw, 2)} кВт`],
+      ["Нагрузка объекта", `${fmt(result.houseAverageLoadKw, 2)} кВт`],
       ["Плановый резерв", `${fmt(result.houseReservePowerKw, 2)} кВт`],
       ["Всего требуется", `${fmt(result.generatorTotalRequiredPowerKw, 2)} кВт`],
       ["Длительная мощность генератора", `${fmt(result.generatorRecommendedContinuousPowerKw, 2)} кВт`],
@@ -2154,6 +2231,7 @@
       layoutSummary,
       roofFactor,
       storageSizing,
+      backupLoadPlan,
     });
     const backupEstimateStatus = backupEstimateMessages.length ? "WARNING" : "PASS";
     const projectStatus = mergeStatus([stringConfiguration.validationStatus, integrity.status, generatorCharging?.visible ? generatorCharging.status : "PASS", backupEstimateStatus]);
@@ -2217,6 +2295,8 @@
     renderGenerationSurplusSummary(surplus);
     renderTariffEfficiencyBlock(currentProjectState);
     renderBackupLoadPlan(backupLoadPlan);
+    renderBackupAutonomy(currentProjectState);
+    syncProposalTerms(currentProjectState.systemType);
     renderStorageEnergySizing(currentProjectState);
     renderDailyBackupSizing(systemType);
     renderGeneratorCharging(currentProjectState);
@@ -2262,6 +2342,12 @@
     }
     if (batteryPricePending({ ...equipment, estimate })) push("ERROR", "Не указана подтверждённая цена аккумуляторного шкафа; итоговая стоимость под ключ не определена.");
     if (state.storageSizing?.powerExceeded) push("ERROR", "Средняя нагрузка с собственным потреблением превышает номинальную мощность инвертора.");
+    if (!state.storageSizing && supportsDailyBackup(state.systemType || effectiveSystemType(rows, equipment.selectedInverter))) {
+      if (state.backupLoadPlan?.valid === false) push("WARNING", "Не задана положительная нагрузка для расчёта автономности АКБ.");
+      if (num(state.backupLoadPlan?.effectiveAverageLoadW) > num(equipment.selectedInverter.nominal_ac_power_w)) {
+        push("ERROR", "Средняя нагрузка объекта превышает номинальную мощность инвертора.");
+      }
+    }
     const expectedKwp = equipment.panelQuantity * num(equipment.selectedPanel.power_stc_w) / 1000;
     if (Math.abs(expectedKwp - standard.kwp) > 0.01) {
       push("ERROR", `Мощность массива не совпадает: ${fmt(expectedKwp, 2)} кВтп по панелям и ${fmt(standard.kwp, 2)} кВтп в итоге.`);
@@ -5122,7 +5208,7 @@
     const compatibility = batteryVoltageCompatibility(state);
     if (compatibility.status !== "ERROR" && state?.storageSizing?.eligible) return state.storageSizing.usableEnergyKwh;
     if (compatibility.status === "ERROR" || compatibility.calculationBlocked) return 0;
-    const dailySettings = state?.backupLoadPlan?.dailySizing?.settings;
+    const dailySettings = state?.backupLoadPlan?.runtimeSettings || state?.backupLoadPlan?.dailySizing?.settings;
     if (dailySettings && window.LINE_ENERGY_BACKUP_RUNTIME) {
       return window.LINE_ENERGY_BACKUP_RUNTIME.dailyBackupBatteryEnergy(state.selectedBattery, dailySettings) * num(state.batteryQuantity);
     }
@@ -5145,6 +5231,7 @@
   }
 
   function batteryRuntimeHours(state, loadW = reportSettings.runtimeReferenceLoadW) {
+    if (state?.backupLoadPlan?.valid === false || (inverterPowerKw(state) > 0 && num(loadW) / 1000 > inverterPowerKw(state))) return 0;
     const loadKw = num(loadW) / 1000;
     const auxiliaryKw = state?.storageSizing?.eligible ? state.storageSizing.auxiliaryPowerKw : 0;
     return loadKw + auxiliaryKw > 0 ? usefulBatteryEnergyKwh(state) / (loadKw + auxiliaryKw) : 0;
@@ -5197,6 +5284,74 @@
     return local ? value : `https://sharahmatov-cmd.github.io/Line-Energy-Solar-Designer/${value}`;
   }
 
+  function defaultProposalTerms(systemType) {
+    const backup = systemType === "backup";
+    return {
+      deliveryTime: "по согласованию, обычно 5-15 рабочих дней после оплаты",
+      installationTime: "1-3 рабочих дня после готовности объекта",
+      paymentTerms: "Материалы: 50% при запуске заказа, 50% после доставки материалов на объект. Работы оплачиваются по факту выполнения. Возможна рассрочка через Т-Банк: условия обсуждаются после одобрения банка. Возможна оплата кредитной картой: +10% к сумме оплаты картой.",
+      equipmentWarranty: "по гарантии производителя оборудования",
+      installationWarranty: "12 месяцев на выполненные монтажные работы",
+      includedWorks: backup
+        ? "Поставка оборудования, монтаж инвертора и аккумуляторной системы, прокладка силовых и коммуникационных кабелей, установка защитной автоматики, подключение резервных линий, настройка и пусконаладка."
+        : "поставка оборудования, монтаж крепежа и панелей, подключение инвертора и АКБ, пусконаладка",
+      excludedWorks: backup
+        ? "Реконструкция вводного щита, скрытые трассы, строительные и отделочные работы, генератор и автоматика запуска, дополнительные резервируемые линии, если они не указаны в смете."
+        : "строительные работы, усиление кровли, замена вводного щита и согласования, если не указано отдельно",
+      surveyRequired: "Финальная стоимость подтверждается после осмотра объекта и проверки места монтажа",
+    };
+  }
+
+  function proposalDateValue(date = new Date()) {
+    if (!Number.isFinite(date.getTime())) return "";
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  }
+
+  function proposalIssueDateFromUi() {
+    const value = byId("proposalIssueDate")?.value || "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+    const date = new Date(`${value}T12:00:00`);
+    return proposalDateValue(date) === value ? date : null;
+  }
+
+  function proposalTermsFromUi() {
+    const defaults = defaultProposalTerms(currentProjectState?.systemType || proposalTermsMode);
+    const terms = Object.fromEntries(proposalTermFields.map(([key, id]) => [key, String(byId(id)?.value ?? defaults[key]).trim()]));
+    const days = Number(byId("proposalValidityDays")?.value);
+    const validDays = Number.isInteger(days) && days >= 1 && days <= 3650 ? days : null;
+    const lastTwo = validDays % 100;
+    const suffix = lastTwo >= 11 && lastTwo <= 14 ? "дней" : validDays % 10 === 1 ? "день" : [2, 3, 4].includes(validDays % 10) ? "дня" : "дней";
+    return { ...terms, proposalIssueDate: proposalIssueDateFromUi(), proposalValidityDays: validDays,
+      proposalValidity: validDays === null ? "Срок требует уточнения" : `${validDays} ${suffix}` };
+  }
+
+  function restoreProposalTerms(values = {}, createdAt = null) {
+    const rows = selectedRows();
+    const mode = effectiveSystemType(rows, rows.inverter);
+    const defaults = defaultProposalTerms(mode);
+    proposalTermFields.forEach(([key, id]) => { if (!values[id]) byId(id).value = defaults[key]; });
+    if (!values.proposalValidityDays) byId("proposalValidityDays").value = 5;
+    if (!values.proposalIssueDate) byId("proposalIssueDate").value = proposalDateValue(createdAt ? new Date(createdAt) : new Date()) || proposalDateValue();
+    if (!values.printReport_termsWarranty && byId("printReport_termsWarranty")) byId("printReport_termsWarranty").checked = true;
+    proposalTermsMode = mode;
+  }
+
+  function syncProposalTerms(systemType) {
+    if (proposalTermsMode !== systemType) {
+      const previous = defaultProposalTerms(proposalTermsMode);
+      const next = defaultProposalTerms(systemType);
+      proposalTermFields.forEach(([key, id]) => {
+        if (byId(id).value === previous[key]) byId(id).value = next[key];
+      });
+      proposalTermsMode = systemType;
+    }
+    const terms = proposalTermsFromUi();
+    const expires = proposalValidityDate(terms.proposalIssueDate, terms.proposalValidityDays);
+    byId("proposalValidUntil").value = expires ? proposalDateValue(expires) : "";
+    byId("proposalTermsStatus").hidden = !!expires;
+    byId("proposalTermsStatus").textContent = expires ? "" : "Укажите дату КП и целое число дней от 1 до 3650. Дата окончания пока не определена.";
+  }
+
   function reportConfig() {
     const projectInputs = currentProjectState?.projectInputs || projectInputData();
     return {
@@ -5206,17 +5361,9 @@
       objectAddress: projectInputs.objectAddress || "",
       customerContact: projectInputs.objectContact || "",
       proposalNumber: activeProposalNumber() || `LE-${new Date().toISOString().slice(0, 10).replaceAll("-", "")}`,
-      proposalValidity: "5 дней",
+      ...proposalTermsFromUi(),
       logo: projectAsset("assets/report/line-energy-logo.png"),
       projectCoverImage: projectAsset("assets/report/cover-solar-house.png"),
-      deliveryTime: "по согласованию, обычно 5-15 рабочих дней после оплаты",
-      installationTime: "1-3 рабочих дня после готовности объекта",
-      paymentTerms: "Материалы: 50% при запуске заказа, 50% после доставки материалов на объект. Работы оплачиваются по факту выполнения. Возможна рассрочка через Т-Банк: условия обсуждаются после одобрения банка. Возможна оплата кредитной картой: +10% к сумме оплаты картой.",
-      equipmentWarranty: "по гарантии производителя оборудования",
-      installationWarranty: "12 месяцев на выполненные монтажные работы",
-      includedWorks: "поставка оборудования, монтаж крепежа и панелей, подключение инвертора и АКБ, пусконаладка",
-      excludedWorks: "строительные работы, усиление кровли, замена вводного щита и согласования, если не указано отдельно",
-      surveyRequired: "Финальная стоимость подтверждается после осмотра объекта и проверки места монтажа",
       companyName: "Line-Energy",
       printCompanyContacts: els.printCompanyContacts ? els.printCompanyContacts.checked : true,
       contactPerson: "Специалист Line-Energy",
@@ -5234,8 +5381,10 @@
   }
 
   function proposalValidityDate(generatedAt, validityText) {
-    const days = Math.max(1, Math.round(num(String(validityText || "").match(/\d+/)?.[0], 14)));
-    const date = generatedAt instanceof Date ? new Date(generatedAt) : new Date();
+    const raw = typeof validityText === "number" ? validityText : String(validityText ?? "").match(/^(\d+)(?:\s.*)?$/)?.[1];
+    const days = Number(raw);
+    if (!Number.isInteger(days) || days < 1 || days > 3650 || !(generatedAt instanceof Date) || !Number.isFinite(generatedAt.getTime())) return null;
+    const date = new Date(generatedAt);
     date.setDate(date.getDate() + days);
     return date;
   }
@@ -5264,8 +5413,8 @@
       },
       proposal: {
         number: formatProposalNumber(cfg.proposalNumber),
-        generatedAt: createdAt,
-        validityDate: proposalValidityDate(createdAt, cfg.proposalValidity),
+        generatedAt: cfg.proposalIssueDate || createdAt,
+        validityDate: proposalValidityDate(cfg.proposalIssueDate, cfg.proposalValidityDays),
         status: state?.validationStatus || "UNKNOWN",
       },
       customer: {
@@ -5325,7 +5474,7 @@
       <div class="proposalMetaBox">
         <div><span>КП</span><strong>${escapeHtml(vm.proposal.number)}</strong></div>
         <div><span>Дата</span><strong>${formatDateRu(vm.proposal.generatedAt)}</strong></div>
-        <div><span>Действует до</span><strong>${formatDateRu(vm.proposal.validityDate)}</strong></div>
+        <div><span>Действует до</span><strong>${vm.proposal.validityDate ? formatDateRu(vm.proposal.validityDate) : "Уточняется"}</strong></div>
       </div>
     </div>`;
   }
@@ -5379,25 +5528,19 @@
   }
 
   function KeyMetricGrid(vm) {
-    const normalRuntime = vm.system.backupRuntime?.scenarioMap?.normal;
-    const economyRuntime = vm.system.backupRuntime?.scenarioMap?.economy;
     const metrics = vm.system.isBackup
       ? [
         { label: "Мощность инвертора", value: requiredMetricValue(vm.system.inverterPowerKw, formatPowerKw) },
         hasNumber(vm.system.batteryEnergyKwh) ? { label: "Ёмкость АКБ", value: formatEnergyKwh(vm.system.batteryEnergyKwh) } : null,
         hasNumber(vm.system.batteryEnergyKwh)
           ? {
-            label: vm.system.energyEstimate ? "Расчётная автономность" : "Автономность дома",
-            value: vm.system.energyEstimate
-              ? `около ${fmt(vm.system.runtimeHours, 1)} ч`
-              : vm.system.dailyRuntimeKwh
-              ? `около ${fmt(vm.system.runtimeHours, 1)} ч`
-              : normalRuntime?.runtimeText || (vm.system.runtimeHours > 0 ? `до ${fmt(vm.system.runtimeHours, 1)} ч` : "Рассчитывается индивидуально"),
+            label: vm.system.energyEstimate ? "Расчётная автономность" : "Автономность объекта",
+            value: vm.system.runtimeHours > 0 ? `около ${fmt(vm.system.runtimeHours, 1)} ч` : "Рассчитывается индивидуально",
             caption: vm.system.energyEstimate
               ? "предварительная энергетическая оценка"
               : vm.system.dailyRuntimeKwh
               ? `при потреблении ${fmt(vm.system.dailyRuntimeKwh, 2)} кВт·ч/сутки`
-              : economyRuntime?.runtimeText ? `в обычном режиме; до ${economyRuntime.runtimeText} в экономичном режиме` : "в обычном режиме",
+              : `при средней нагрузке ${fmt(vm.system.runtimeReferenceLoadW / 1000, 3)} кВт`,
           }
           : null,
       ]
@@ -5427,7 +5570,7 @@
       <span>Стоимость проекта под ключ</span>
       <strong>${vm.pricing.incomplete ? "По запросу" : formatCurrencyRub(vm.pricing.total) || "уточняется после расчёта"}</strong>
       <p>Оборудование, материалы, монтаж и пусконаладка.</p>
-      <p>Предложение действительно до: ${formatDateRu(vm.proposal.validityDate)}.</p>
+      <p>Предложение действительно до: ${vm.proposal.validityDate ? formatDateRu(vm.proposal.validityDate) : "уточняется"}.</p>
       ${delivery}
     </div>`;
   }
@@ -5440,7 +5583,7 @@
       </div>`
       : "<div></div>";
     return `<div class="commercialCoverFooter">
-      <div>${escapeHtml(vm.note || "Финальная стоимость подтверждается после осмотра объекта.")}</div>
+      <div>${escapeHtml(vm.note ?? "Финальная стоимость подтверждается после осмотра объекта.")}</div>
       ${contactBlock}
       <div class="coverPageNumber">1</div>
     </div>`;
@@ -5620,11 +5763,7 @@
 
   function backupLoadPlanReportMarkup(state) {
     const plan = state?.backupLoadPlan;
-    if (plan?.dailySizing) {
-      return `<h3>Расчёт по суточному потреблению</h3>
-        <p>При потреблении ${fmt(plan.dailySizing.dailyKwh, 2)} кВт·ч/сутки средняя нагрузка составляет ${fmt(plan.effectiveAverageLoadW, 0)} Вт. Время работы рассчитано без подзарядки от сети, солнечных панелей или генератора.</p>`;
-    }
-    if (!plan?.enabledRows?.length) return "";
+    if (!reportEnabled("backupAppliances") || plan?.source !== "appliances" || !plan?.enabledRows?.length) return "";
     const rows = plan.enabledRows.map((row) => [
       row.name,
       row.watts > 0 ? `${fmt(row.watts, 0)} Вт` : "-",
@@ -5636,7 +5775,7 @@
       `${fmt(row.averageLoadW, 0)} Вт`,
     ]);
     const summaryRows = [
-      ["Источник расчёта нагрузки", plan.source === "appliances" ? "по выбранным электроприборам" : "ручной ввод средней нагрузки"],
+      ["Источник расчёта нагрузки", "по выбранным электроприборам"],
       ["Суточное потребление выбранных приборов", `${fmt(plan.dailyKwh, 2)} кВт·ч/сутки`],
       ["Средняя нагрузка по приборам", `${fmt(plan.averageLoadW, 0)} Вт`],
       ["Нагрузка, принятая в расчёт автономности", `${fmt(plan.effectiveAverageLoadW, 0)} Вт`],
@@ -5645,6 +5784,12 @@
       ${reportTableHtml(["Параметр", "Значение"], summaryRows, [])}
       ${reportTableHtml(["Прибор", "Мощность", "Кол-во", "Время", "кВт·ч/цикл", "Циклов/л", "Энергия/сутки", "Средняя нагрузка"], rows, [])}
       <p class="reportNote">Для чайника значение кВт·ч/цикл считается как энергия на нагрев 1 литра воды. Для откатных ворот цикл означает одно открытие/закрытие.</p>`;
+  }
+
+  function backupRuntimeAdviceMarkup() {
+    if (!reportEnabled("backupAdvice")) return "";
+    return `<h3>Как увеличить время работы</h3>
+      <p>Оставить только критичные нагрузки объекта, отключить необязательное энергоёмкое оборудование и распределить его работу во времени. Контролировать заряд АКБ; при длительных отключениях использовать подзарядку только от совместимого источника.</p>`;
   }
 
   function storageEnergyReportMarkup(state) {
@@ -5666,61 +5811,49 @@
       value(row.loadKw, "кВт"),
       row.runtimeHours === null ? row.powerExceeded ? "Превышена мощность инвертора" : "Не определено" : value(row.runtimeHours, "ч"),
     ]);
+    const body = [
+      reportEnabled("backupSummary") ? reportTableHtml(["Показатель", "Значение"], rows) : "",
+      reportEnabled("backupScenarios") ? `<h3>Время работы при разных нагрузках</h3>${reportTableHtml(["Средняя нагрузка", "Расчётная автономность"], loadRows)}` : "",
+      backupLoadPlanReportMarkup(state),
+      backupRuntimeAdviceMarkup(),
+    ].filter(Boolean).join("");
+    if (!body) return "";
     return `<h2>Энергетическая оценка автономности АКБ</h2>
       <p>Предварительный расчёт по энергии. Он не подтверждает электрическую совместимость оборудования или допустимую мощность аккумуляторного шкафа.</p>
-      ${reportTableHtml(["Показатель", "Значение"], rows)}
-      <h3>Время работы при разных нагрузках</h3>
-      ${reportTableHtml(["Средняя нагрузка", "Расчётная автономность"], loadRows)}
+      ${body}
       <p class="reportNote">${escapeHtml(storageEnergyAssumptionText(sizing))}</p>
       <p>Количество рассчитано только по энергии. Возможность совместной работы шкафов требует подтверждения производителя.</p>
-      ${sizing.messages.map((message) => `<p>${escapeHtml(message)}</p>`).join("")}
-      <div class="storageEnergyLoadPlan">${backupLoadPlanReportMarkup(state)}</div>`;
+      ${sizing.messages.map((message) => `<p>${escapeHtml(message)}</p>`).join("")}`;
   }
 
   function batteryRuntimeMarkup(state) {
     if (state?.storageSizing && num(state.batteryQuantity) > 0) return storageEnergyReportMarkup(state);
     if (!hasBatteryReserve(state)) return "";
     const runtime = state.backupRuntime || calculateBackupRuntimeForEquipment(state);
-    const topRows = [
-      ["Номинальная ёмкость АКБ", `${fmt(runtime.nominalEnergyKwh, 1)} кВт·ч`],
-      ["Полезная ёмкость АКБ", `${fmt(runtime.usableEnergyKwh, 1)} кВт·ч`],
-      ["Минимальный резерв SOC", `${fmt(runtime.minSocReservePercent, 0)} %`],
-      ["КПД преобразования в расчёте", `${fmt(runtime.conversionEfficiencyPercent, 0)} %`],
-      ...(state.backupLoadPlan?.dailySizing ? [["Коэффициент эксплуатационного резерва", `${fmt(runtime.operationalReservePercent, 0)} %`]] : []),
-    ];
+    const estimate = backupRuntimeEstimate(state);
     const scenarioRows = (runtime.scenarios || []).map((scenario) => [
       scenario.title,
       scenario.dailyText,
       scenario.averageLoadText,
       scenario.runtimeText,
     ]);
-    const comparisonRows = (runtime.comparisonRows || []).map((row) => [
-      row.isSelected ? `${row.title} (выбрано)` : row.title,
-      `${fmt(row.nominalEnergyKwh, 1)} кВт·ч`,
-      `${fmt(row.usableEnergyKwh, 1)} кВт·ч`,
-      row.normal,
-      row.base,
-      row.economy,
-    ]);
-    const comparison = comparisonRows.length
+    const comparisonData = batteryComparisonForLoad(state);
+    const comparison = reportEnabled("backupComparison") && comparisonData.rows.length
       ? `<h3>Сравнение вариантов аккумуляторной системы</h3>
-        ${reportTableHtml(["Конфигурация АКБ", "Номинальная энергия", "Полезная энергия", "Обычный режим", "Базовый резерв", "Экономичный режим"], comparisonRows, [])}
-        <p class="reportNote">АКБ 48 В 100 А·ч подходит для коротких отключений и критичных нагрузок. 48 В 200 А·ч даёт запас на ночь или часть суток. Конфигурация около 15-16 кВт·ч полезной энергии обычно подходит для дома с газом примерно на сутки работы в обычном режиме.</p>`
+        ${reportTableHtml(comparisonData.headers, comparisonData.rows, [])}`
       : "";
-    const generator = state.generatorCharging?.visible
-      ? `<h3>Подзарядка от генератора</h3>
-        <p>При длительных отключениях аккумуляторную систему можно подзаряжать от совместимого инверторного генератора. В текущем расчёте: генератор ${fmt(state.generatorCharging.input.generatorRatedPowerKw, 1)} кВт, ток заряда ${fmt(state.generatorCharging.allowedChargeCurrentA, 0)} А, средняя нагрузка дома ${fmt(state.generatorCharging.houseAverageLoadKw, 2)} кВт, ориентировочное время заряда ${escapeHtml(state.generatorCharging.estimatedChargingTimeText)}.</p>`
-      : "";
+    const summary = reportEnabled("backupSummary")
+      ? `<h3>${state.backupLoadPlan?.dailySizing ? "Расчёт по суточному потреблению" : "Расчёт по выбранной нагрузке объекта"}</h3>
+        ${reportTableHtml(["Показатель", "Значение"], backupRuntimeSummaryRows(state), [])}
+        ${estimate.warning ? `<p>${escapeHtml(estimate.warning)}</p>` : ""}
+        <p>Время работы = расчётно доступная энергия АКБ ÷ средняя нагрузка объекта. Расчёт выполнен от полностью заряженной АКБ без подзарядки от сети, солнечных панелей или генератора.</p>` : "";
+    const scenarios = reportEnabled("backupScenarios") && scenarioRows.length
+      ? `<h3>Типовые режимы нагрузки</h3>${reportTableHtml(["Режим работы", "Суточное потребление", "Средняя нагрузка", "Ориентировочная автономность"], scenarioRows, [])}` : "";
+    const body = [summary, scenarios, backupLoadPlanReportMarkup(state), comparison, backupRuntimeAdviceMarkup()].filter(Boolean).join("");
+    if (!body) return "";
     return `<h2>На сколько хватит аккумуляторной системы</h2>
-      ${reportTableHtml(["Показатель", "Значение"], topRows, [])}
-      ${reportTableHtml(["Режим работы", "Суточное потребление", "Средняя нагрузка", "Ориентировочная автономность"], scenarioRows, [])}
-      <p>Для дома с газовым отоплением аккумуляторная система закрывает критичные нагрузки: котёл, насосы, холодильники, связь, освещение и часть бытовых потребителей. Если на время отключения не использовать чайник, утюг, фен, посудомоечную машину и другие мощные приборы, время автономной работы заметно увеличивается.</p>
-      <h3>Как увеличить время работы</h3>
-      <p>Отключить энергоёмкие приборы, оставить только критичные линии, снизить ночные нагрузки, контролировать SOC аккумуляторов и при длительных отключениях использовать совместимый генератор для подзаряда АКБ.</p>
-      <p class="reportNote">Фактическое время зависит от холодильников, насосов, температуры, текущего заряда АКБ, состояния аккумуляторов и КПД инвертора.</p>
-      ${backupLoadPlanReportMarkup(state)}
-      ${comparison}
-      ${generator}`;
+      ${body}
+      <p class="reportNote">Предварительная энергетическая оценка. Фактическое время зависит от текущего заряда, температуры, состояния АКБ и изменения нагрузки. Пусковые токи оборудования и мощность по каждой фазе проверяются отдельно.</p>`;
   }
 
 
@@ -5735,7 +5868,7 @@
       ["Рекомендуемая длительная мощность", `${fmt(result.generatorRecommendedContinuousPowerKw, 1)} кВт`],
       ["Ток заряда АКБ", `${fmt(result.allowedChargeCurrentA, 0)} А`],
       ["Мощность на заряд АКБ", `${fmt(result.generatorChargingPowerKw, 2)} кВт от генератора`],
-      ["Средняя нагрузка дома", `${fmt(result.houseAverageLoadKw, 2)} кВт`],
+      ["Средняя нагрузка объекта", `${fmt(result.houseAverageLoadKw, 2)} кВт`],
       ["Свободный резерв генератора", `${fmt(result.generatorAvailableReserveKw, 2)} кВт`],
       ["SOC старт / цель", `${fmt(result.input.batteryCurrentSocPercent)}% / ${fmt(result.input.batteryTargetSocPercent)}%`],
       ["Ориентировочное время заряда", result.estimatedChargingTimeText],
@@ -5746,7 +5879,7 @@
       ? "SOC ниже порога -> команда инвертора -> запуск генератора -> питание дома и заряд АКБ -> достижение целевого SOC -> остановка генератора"
       : "Автозапуск не включён в расчёт. Возможность ручного или автоматического запуска уточняется по выбранному генератору и инвертору.";
     return `<h2>Подзарядка АКБ от генератора</h2>
-      <p>Генератор -> инвертор -> питание дома -> заряд АКБ</p>
+      <p>Генератор -> инвертор -> питание объекта -> заряд АКБ</p>
       ${reportTableHtml(["Параметр", "Значение"], rows, [])}
       <p>${escapeHtml(autoText)}</p>`;
   }
@@ -5803,25 +5936,20 @@
 
   function termsWarrantyMarkup(state) {
     const cfg = reportConfig();
-    const isBackup = state?.systemType === "backup";
-    const includedWorks = isBackup
-      ? "Поставка оборудования, монтаж инвертора и аккумуляторной системы, прокладка силовых и коммуникационных кабелей, установка защитной автоматики, подключение резервных линий, настройка и пусконаладка."
-      : cfg.includedWorks;
-    const excludedWorks = isBackup
-      ? "Реконструкция вводного щита, скрытые трассы, строительные и отделочные работы, генератор и автоматика запуска, дополнительные резервируемые линии, если они не указаны в смете."
-      : cfg.excludedWorks;
     const rows = [
       ["Срок поставки", cfg.deliveryTime],
       ["Срок монтажа", cfg.installationTime],
       ["Условия оплаты", cfg.paymentTerms],
       ["Гарантия на оборудование", cfg.equipmentWarranty],
       ["Гарантия на монтаж", cfg.installationWarranty],
-      ["Включенные работы", includedWorks],
-      ["Не включено", excludedWorks],
+      ["Включенные работы", cfg.includedWorks],
+      ["Не включено", cfg.excludedWorks],
       ["Срок действия КП", cfg.proposalValidity],
       ["Осмотр объекта", cfg.surveyRequired],
     ];
-    return `<h2>Условия и гарантии</h2>${reportTableHtml(["Условие", "Описание"], rows, [])}`;
+    const printedRows = rows.filter(([, value]) => String(value ?? "").trim())
+      .map(([label, value]) => [escapeHtml(label), escapeHtml(value).replace(/\r?\n/g, "<br>")]);
+    return `<h2>Условия и гарантии</h2>${reportTableHtml(["Условие", "Описание"], printedRows, [])}`;
   }
 
   function contactsMarkup() {
@@ -5937,7 +6065,7 @@
       compatibilityChecks: () => compatibilityChecksMarkup(state),
       stringCalculation: () => stringCalculationMarkup(state),
       mpptCalculation: () => mpptCalculationMarkup(state),
-      generatorChargingEngineering: () => generatorChargingEngineeringMarkup(state),
+      generatorChargingEngineering: () => reportEnabled("generatorCharging") ? generatorChargingEngineeringMarkup(state) : "",
       panelDatasheet: () => `<h2>Datasheet панели</h2>${reportPanelPhotoMarkup()}${state ? reportSpecsTableHtml(state.panelSpecs) : els.panelSpecsTable.outerHTML}`,
       inverterDatasheet: () => `<h2>Datasheet инвертора</h2>${reportInverterPhotoMarkup()}${state ? reportSpecsTableHtml(state.inverterSpecs) : els.inverterSpecsTable.outerHTML}`,
       batteryDatasheet: () => `<h2>Datasheet АКБ</h2>${reportBatteryPhotoMarkup()}${reportSpecsTableHtml(buildBatterySpecs(state.selectedBattery))}`,
@@ -6184,9 +6312,22 @@
   }
 
   function bind() {
+    byId("resetProposalTermsBtn").addEventListener("click", () => {
+      if (!confirm("Вернуть стандартные условия для текущего типа системы?")) return;
+      restoreProposalTerms();
+      safeCalculate();
+    });
     els.applyDailyBackupBtn?.addEventListener("click", applyDailyBackupSizing);
     els.applyStorageQuantityBtn?.addEventListener("click", applyStorageQuantity);
     ["input", "change"].forEach((eventName) => {
+      els.backupAverageLoadKw?.addEventListener(eventName, () => {
+        els.houseAverageLoadW.value = els.backupAverageLoadKw.value === "" ? "" : num(els.backupAverageLoadKw.value) * 1000;
+        els.backupLoadSource.value = "manual";
+      });
+      els.backupDailyConsumptionKwh?.addEventListener(eventName, () => {
+        els.dailyBackupKwh.value = els.backupDailyConsumptionKwh.value;
+        els.backupLoadSource.value = "daily";
+      });
       els.storageLoadSource?.addEventListener(eventName, () => {
         els.backupLoadSource.value = els.storageLoadSource.value;
       });
@@ -6199,7 +6340,7 @@
         els.backupLoadSource.value = "daily";
       });
       els.batteryQty.addEventListener(eventName, () => {
-        if (currentProjectState?.selectedBattery?.battery_voltage_class === "HV" && estimateOverrides.battery) {
+        if (estimateOverrides.battery) {
           delete estimateOverrides.battery.qty;
         }
       });
@@ -6258,8 +6399,12 @@
       if (!target.classList.contains("estimateInput") && !target.classList.contains("estimateTextInput")) return;
       updateEstimateRowInput(target);
       updateEstimateTotalsInPlace();
-      if (target.dataset.rowId === "battery" && currentProjectState?.selectedBattery?.battery_voltage_class === "HV") {
-        if (target.dataset.field === "qty") els.batteryQty.value = Math.max(0, Math.ceil(num(target.value)));
+      if (target.dataset.rowId === "battery") {
+        if (target.dataset.field === "qty") {
+          const quantity = Math.max(0, Math.ceil(num(target.value)));
+          els.batteryQty.value = quantity;
+          estimateOverrides.battery.qty = quantity;
+        }
         safeCalculate();
       }
     });
@@ -6619,6 +6764,11 @@
       if (els.batteryChargeCurrentA) els.batteryChargeCurrentA.value = 50;
       if (els.houseAverageLoadW) els.houseAverageLoadW.value = 400;
       if (els.backupLoadSource) els.backupLoadSource.value = "manual";
+      if (els.backupAverageLoadKw) els.backupAverageLoadKw.value = 0.4;
+      if (els.backupDailyConsumptionKwh) els.backupDailyConsumptionKwh.value = "";
+      ["printBackupSummary", "printBackupAppliances"].forEach((id) => { byId(id).checked = true; });
+      ["printBackupScenarios", "printBackupComparison", "printBackupAdvice"].forEach((id) => { byId(id).checked = false; });
+      byId("printReport_batteryRuntime").checked = true;
       [
         ["storageTargetHours", 24], ["storageInitialSoc", 100], ["storageDod", 90],
         ["storageEfficiency", 92], ["storageReserve", 95], ["storageAuxiliaryKw", 0],
@@ -6665,6 +6815,7 @@
       els.layoutCableLength.value = 0;
       fillSelects();
       resetLayoutSlopes();
+      restoreProposalTerms();
       safeCalculate();
     });
   }
@@ -6673,6 +6824,7 @@
     try {
       if (window.LINE_ENERGY_PRIVATE_ARCHIVE) await window.LINE_ENERGY_PRIVATE_ARCHIVE.ready;
       fillSelects();
+      restoreProposalTerms();
       resetLayoutSlopes();
       renderAppendixPanel();
       addReportToggles();

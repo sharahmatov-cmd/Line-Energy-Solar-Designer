@@ -47,7 +47,13 @@ async function connect(wsUrl) {
     command(method, params = {}) {
       const callId = ++id;
       ws.send(JSON.stringify({ id: callId, method, params }));
-      return new Promise((resolve, reject) => pending.set(callId, { resolve, reject }));
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { pending.delete(callId); reject(new Error("Browser command timed out: " + method)); }, 30000);
+        pending.set(callId, {
+          resolve: (value) => { clearTimeout(timer); resolve(value); },
+          reject: (error) => { clearTimeout(timer); reject(error); },
+        });
+      });
     },
     close() {
       ws.close();
@@ -381,6 +387,194 @@ const fchaoExpression = `
 })()
 `;
 
+const objectRuntimeExpression = `
+(async () => {
+  const get = (id) => document.getElementById(id);
+  const change = (id, value) => {
+    get(id).value = value;
+    get(id).dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const check = (id, value) => {
+    get(id).checked = value;
+    get(id).dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const report = (mode = "commercial") => {
+    const node = document.createElement("div");
+    node.innerHTML = window.LINE_ENERGY_REPORTS.reportMarkup(mode);
+    return node;
+  };
+  const runtime = () => report().querySelector('[data-report-section="batteryRuntime"]');
+  const ui = () => get("backupRuntimeResult").textContent;
+  get("resetBtn").click();
+  change("systemMode", "backup");
+  change("battery", "51V 314 Ah ячейки RJEtech");
+  change("batteryQty", "1");
+  change("generatorChargingEnabled", "false");
+  change("backupAverageLoadKw", "2");
+  const result = {
+    manualWithoutGenerator: !get("backupAutonomyPanel").hidden && get("generatorChargingPanel").hidden &&
+      get("houseAverageLoadW").value === "2000" && ui().includes("6,3 ч"),
+    noApplianceTable: get("backupApplianceSection").hidden && !runtime().textContent.includes("Холодильник") &&
+      !runtime().textContent.includes("Расчёт резервных электроприборов"),
+    noDefaultHouseholdTables: !runtime().textContent.includes("Обычный режим дома") &&
+      !runtime().textContent.includes("Сравнение вариантов аккумуляторной системы"),
+    sameCoverRuntime: report().querySelector('[data-report-section="cover"]').textContent.includes("около 6,3 ч") &&
+      report().querySelector('[data-report-section="cover"]').textContent.includes("Автономность объекта"),
+  };
+  check("printBackupComparison", true);
+  result.comparisonPrint = runtime().textContent.includes("Сравнение вариантов аккумуляторной системы") &&
+    runtime().textContent.includes("Время при нагрузке 2 кВт") && !runtime().textContent.includes("Экономичный режим");
+  check("printBackupScenarios", true);
+  result.scenarioPrint = runtime().textContent.includes("Типовые режимы нагрузки") && runtime().textContent.includes("Обычный режим дома");
+  check("printBackupSummary", false);
+  result.summaryIndependent = !runtime().textContent.includes("Расчёт по выбранной нагрузке объекта") &&
+    runtime().textContent.includes("Сравнение вариантов аккумуляторной системы");
+  check("printBackupComparison", false);
+  check("printBackupScenarios", false);
+  result.emptySectionOmitted = !runtime();
+  check("printBackupAdvice", true);
+  result.adviceIndependent = runtime().textContent.includes("Как увеличить время работы") &&
+    !runtime().textContent.includes("Расчёт по выбранной нагрузке объекта");
+  check("printBackupAdvice", false);
+  check("printBackupSummary", true);
+  change("backupLoadSource", "appliances");
+  result.appliancesOptIn = !get("backupApplianceSection").hidden && runtime().textContent.includes("Холодильник");
+  const applianceTime = ui();
+  check("printBackupAppliances", false);
+  result.appliancePrintOnly = !runtime().textContent.includes("Холодильник") && ui() === applianceTime;
+  change("backupAverageLoadKw", "2");
+  change("batteryQty", "2");
+  result.quantityRuntime = ui().includes("12,6 ч");
+  const quantity = document.querySelector('#estimateTable input[data-row-id="battery"][data-field="qty"]');
+  quantity.value = "3";
+  quantity.dispatchEvent(new Event("change", { bubbles: true }));
+  result.estimateRuntime = get("batteryQty").value === "3" && ui().includes("18,9 ч");
+  change("batteryQty", "1");
+  result.quantityOverrideCleared = ui().includes("6,3 ч");
+  change("backupAverageLoadKw", "9");
+  result.overload = ui().includes("превышает номинальную мощность") && runtime().textContent.includes("Не определено") &&
+    report().querySelector('[data-report-section="cover"]').textContent.includes("Рассчитывается индивидуально");
+  change("backupAverageLoadKw", "0");
+  result.zeroInvalid = ui().includes("Укажите положительную") && runtime().textContent.includes("Не определено");
+  change("backupAverageLoadKw", "");
+  result.blankInvalid = get("houseAverageLoadW").value === "" && ui().includes("Укажите положительную");
+  change("backupDailyConsumptionKwh", "48");
+  result.dailyInput = get("backupLoadSource").value === "daily" && get("dailyBackupKwh").value === "48" &&
+    ui().includes("6,3 ч") && !runtime().textContent.includes("Холодильник");
+  change("backupAverageLoadKw", "2");
+  change("batteryComparisonDod", "80");
+  change("batteryComparisonEfficiency", "90");
+  change("batteryComparisonReserve", "100");
+  result.lossSettings = ui().includes("5,8 ч") && runtime().textContent.includes("5,8 ч");
+  change("batteryComparisonDod", "90");
+  change("batteryComparisonEfficiency", "92");
+  change("batteryComparisonReserve", "95");
+  check("printBackupComparison", true);
+  check("printReport_generatorCharging", false);
+  get("saveProposalBtn").click();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const saved = JSON.parse(localStorage.getItem("lineEnergyProposalArchive")).find((row) =>
+    row.controls?.backupAverageLoadKw?.value === "2" && row.controls?.printBackupComparison?.checked);
+  change("backupAverageLoadKw", "5");
+  check("printBackupComparison", false);
+  check("printBackupSummary", false);
+  document.querySelector('[data-proposal-id="' + saved.id + '"][data-proposal-action="open"]').click();
+  result.archivePrintSettings = get("backupAverageLoadKw").value === "2" && get("printBackupSummary").checked &&
+    get("printBackupComparison").checked && !get("printBackupScenarios").checked && !get("printBackupAppliances").checked &&
+    !get("printReport_generatorCharging").checked && ui().includes("6,3 ч");
+  check("printReport_batteryRuntime", false);
+  result.masterPrint = !runtime() && !report("full").querySelector('[data-report-section="batteryRuntime"]');
+  check("printReport_generatorCharging", true);
+  get("resetBtn").click();
+  return result;
+})()
+`;
+
+const proposalTermsExpression = `
+(async () => {
+  const get = (id) => document.getElementById(id);
+  const change = (id, value) => {
+    get(id).value = value;
+    get(id).dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const report = () => {
+    const node = document.createElement("div");
+    node.innerHTML = window.LINE_ENERGY_REPORTS.reportMarkup("commercial");
+    return node;
+  };
+  const terms = () => report().querySelector('[data-report-section="termsWarranty"]');
+  get("resetBtn").click();
+  change("systemMode", "backup");
+  const result = { defaults: get("termsPayment").value.includes("50%") && get("termsIncludedWorks").value.includes("резервных линий") };
+  const custom = {
+    termsDeliveryTime: "Поставка: 20 рабочих дней после аванса.",
+    termsInstallationTime: "Монтаж: 7 рабочих дней после допуска на объект.",
+    termsPayment: "Предоплата 150 000 ₽ при подписании.\\nОстаток после поставки. Монтаж оплачивается после приёмки.",
+    termsEquipmentWarranty: "Гарантия по договору поставки № 18.",
+    termsInstallationWarranty: "24 месяца на монтаж.",
+    termsIncludedWorks: "Монтаж резервного питания стоматологии.\\nПодключение согласованных линий.",
+    termsExcludedWorks: "Реконструкция щита и строительные работы.",
+    termsSurvey: "Стоимость подтверждена после осмотра объекта 30.12.2026.",
+  };
+  for (const [id, value] of Object.entries(custom)) change(id, value);
+  change("proposalIssueDate", "2026-12-30");
+  change("proposalValidityDays", "10");
+  result.allEditable = Object.values(custom).every((text) => text.split("\\n").every((line) => terms().textContent.includes(line)));
+  result.validitySynced = get("proposalValidUntil").value === "2027-01-09" && terms().textContent.includes("10 дней") &&
+    (report().querySelector('[data-report-section="cover"]').textContent.match(/09.01.2027/g) || []).length === 2;
+  result.footerSynced = report().querySelector(".commercialCoverFooter").textContent.includes(custom.termsSurvey);
+  change("systemMode", "hybrid");
+  change("systemMode", "backup");
+  result.customSurvivesMode = Object.entries(custom).every(([id, value]) => get(id).value === value);
+  change("termsExcludedWorks", "");
+  change("termsSurvey", "");
+  result.emptyOmitted = !terms().textContent.includes("Не включено") && !terms().textContent.includes("Осмотр объекта") &&
+    !report().querySelector(".commercialCoverFooter").textContent.includes("Финальная стоимость подтверждается");
+  change("termsSurvey", custom.termsSurvey);
+  change("termsPayment", '<img src=x onerror="window.termsInjected=true">');
+  result.safeText = !terms().querySelector("img") && terms().innerHTML.includes("&lt;img") && !window.termsInjected;
+  change("termsPayment", custom.termsPayment);
+  change("proposalValidityDays", "0");
+  result.invalidPeriod = get("proposalValidUntil").value === "" && !get("proposalTermsStatus").hidden &&
+    report().querySelector('[data-report-section="cover"]').textContent.includes("Уточняется") && !report().textContent.includes("1970");
+  change("proposalValidityDays", "10");
+  change("proposalIssueDate", "");
+  result.invalidDate = get("proposalValidUntil").value === "" && !get("proposalTermsStatus").hidden;
+  change("proposalIssueDate", "2026-12-30");
+  get("saveProposalBtn").click();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const saved = JSON.parse(localStorage.getItem("lineEnergyProposalArchive")).find((row) => row.controls?.termsPayment?.value === custom.termsPayment);
+  result.snapshotHasTerms = saved.controls.termsPayment.type === "textarea" && saved.controls.proposalValidityDays.value === "10";
+  for (const id of Object.keys(custom)) change(id, "Другие условия");
+  change("proposalIssueDate", "2027-02-01");
+  change("proposalValidityDays", "3");
+  document.querySelector('[data-proposal-id="' + saved.id + '"][data-proposal-action="open"]').click();
+  result.archiveRestored = Object.entries(custom).every(([id, value]) => get(id).value === (id === "termsExcludedWorks" ? "" : value)) &&
+    get("proposalIssueDate").value === "2026-12-30" && get("proposalValidUntil").value === "2027-01-09";
+  get("printReport_termsWarranty").checked = false;
+  result.printToggle = !terms();
+  get("printReport_termsWarranty").checked = true;
+  const all = JSON.parse(localStorage.getItem("lineEnergyProposalArchive"));
+  localStorage.setItem("lineEnergyProposalArchive", JSON.stringify([{
+    id: "legacy-terms-proposal", number: "LE-OLD-TERMS", createdAt: "2026-11-01T10:00:00+03:00",
+    controls: { systemMode: { value: "backup" }, inverter: { value: get("inverter").value } },
+  }, ...all]));
+  get("archiveToggleBtn").click();
+  document.querySelector('[data-proposal-id="legacy-terms-proposal"][data-proposal-action="open"]').click();
+  result.legacyDefaults = get("termsPayment").value.includes("50%") && get("termsIncludedWorks").value.includes("резервных линий") &&
+    get("proposalValidityDays").value === "5" && get("proposalValidUntil").value === "2026-11-06";
+  change("batteryQty", "2");
+  change("termsDeliveryTime", "Собственный срок");
+  const oldConfirm = window.confirm;
+  window.confirm = () => true;
+  get("resetProposalTermsBtn").click();
+  window.confirm = oldConfirm;
+  result.termsResetOnly = get("termsDeliveryTime").value.includes("5-15 рабочих дней") && get("batteryQty").value === "2";
+  get("resetBtn").click();
+  return result;
+})()
+`;
+
 const dailyBackupExpression = `
 (() => {
   const byId = (id) => document.getElementById(id);
@@ -699,6 +893,111 @@ const storageEnergyExpression = `
     for (const [key, value] of Object.entries(embeddedArchive)) assert.equal(value, true, "embedded archive: " + key);
     const fchao = await evaluate(cdp, fchaoExpression);
     for (const [key, value] of Object.entries(fchao)) assert.equal(value, true, "FCHAO 03A: " + key);
+    const objectRuntime = await evaluate(cdp, objectRuntimeExpression);
+    for (const [key, value] of Object.entries(objectRuntime)) assert.equal(value, true, "object runtime: " + key);
+    const proposalTerms = await evaluate(cdp, proposalTermsExpression);
+    for (const [key, value] of Object.entries(proposalTerms)) assert.equal(value, true, "proposal terms: " + key);
+    if (process.env.LINE_ENERGY_TERMS_QA === "1") {
+      await evaluate(cdp, `(() => {
+        const change = (id, value) => {
+          const node = document.getElementById(id);
+          node.value = value;
+          node.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        change("systemMode", "backup");
+        change("battery", "51V 314 Ah ячейки RJEtech");
+        change("batteryQty", "1");
+        change("backupAverageLoadKw", "2");
+        change("generatorChargingEnabled", "false");
+        change("proposalIssueDate", "2026-12-10");
+        change("proposalValidityDays", "10");
+        change("termsDeliveryTime", "20 рабочих дней после поступления аванса.");
+        change("termsInstallationTime", "7 рабочих дней после допуска на объект.");
+        change("termsPayment", "Предоплата 150 000 ₽ при подписании.\\nОстаток после поставки. Монтаж оплачивается после приёмки.");
+        change("termsInstallationWarranty", "24 месяца на монтаж.");
+        change("termsIncludedWorks", "Монтаж резервного питания стоматологии. Подключение согласованных линий, настройка и пусконаладка.");
+        change("termsExcludedWorks", "Реконструкция щита и строительные работы.");
+        change("termsSurvey", "Стоимость подтверждена после осмотра объекта 10.12.2026.");
+      })()`);
+      const qaDir = path.join(root, "tmp", "proposal-terms-qa");
+      fs.mkdirSync(qaDir, { recursive: true });
+      for (const width of [1440, 390]) {
+        await cdp.command("Emulation.setDeviceMetricsOverride", { width, height: 1100, deviceScaleFactor: 1, mobile: false });
+        await evaluate(cdp, `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+        const fits = await evaluate(cdp, `(() => {
+          const panel = document.getElementById("proposalTermsPanel"), rect = panel.getBoundingClientRect();
+          panel.scrollIntoView({ block: "start" });
+          return rect.left >= 0 && rect.right <= innerWidth && panel.scrollWidth <= panel.clientWidth + 1;
+        })()`);
+        assert.equal(fits, true, "proposal terms overflow at width " + width);
+        const screenshot = await cdp.command("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(path.join(qaDir, "editor-" + width + ".png"), Buffer.from(screenshot.data, "base64"));
+      }
+      await cdp.command("Emulation.clearDeviceMetricsOverride");
+      await evaluate(cdp, `(async () => {
+        const html = window.LINE_ENERGY_REPORTS.reportMarkup("commercial");
+        document.body.classList.add("reportMode");
+        document.body.innerHTML = '<section id="reportView" class="reportView">' + html + '</section>';
+        await Promise.all([...document.images].map((image) => image.decode().catch(() => {})));
+        await document.fonts.ready;
+      })()`);
+      const pdf = await cdp.command("Page.printToPDF", { printBackground: true, paperWidth: 210 / 25.4, paperHeight: 297 / 25.4 });
+      fs.writeFileSync(path.join(qaDir, "custom-terms-commercial.pdf"), Buffer.from(pdf.data, "base64"));
+      console.log("Proposal terms editor screenshots and PDF saved to tmp/proposal-terms-qa");
+    }
+    if (process.env.LINE_ENERGY_OBJECT_RUNTIME_QA === "1") {
+      await evaluate(cdp, `(() => {
+        const change = (id, value) => {
+          const node = document.getElementById(id);
+          node.value = value;
+          node.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        change("systemMode", "backup");
+        change("battery", "51V 314 Ah ячейки RJEtech");
+        change("batteryQty", "1");
+        change("generatorChargingEnabled", "false");
+        change("backupAverageLoadKw", "2");
+      })()`);
+      const qaDir = path.join(root, "tmp", "object-runtime-qa");
+      fs.mkdirSync(qaDir, { recursive: true });
+      for (const width of [1440, 390]) {
+        await cdp.command("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        await evaluate(cdp, `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+        const clip = await evaluate(cdp, `(() => {
+          const panel = document.getElementById("backupAutonomyPanel"), rect = panel.getBoundingClientRect();
+          return { x: rect.x + scrollX, y: rect.y + scrollY, width: rect.width, height: rect.height, scale: 1,
+            fits: rect.left >= 0 && rect.right <= innerWidth && panel.scrollWidth <= panel.clientWidth + 1 };
+        })()`);
+        const fits = clip.fits;
+        delete clip.fits;
+        await evaluate(cdp, `document.getElementById("backupAutonomyPanel").scrollIntoView({ block: "start" })`);
+        await evaluate(cdp, `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+        const screenshot = await cdp.command("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(path.join(qaDir, "manual-" + width + ".png"), Buffer.from(screenshot.data, "base64"));
+        if (width === 390) {
+          await evaluate(cdp, `document.getElementById("backupAutonomyPanel").lastElementChild.scrollIntoView({ block: "end" })`);
+          const bottom = await cdp.command("Page.captureScreenshot", { format: "png" });
+          fs.writeFileSync(path.join(qaDir, "manual-390-bottom.png"), Buffer.from(bottom.data, "base64"));
+        }
+        assert.equal(fits, true, "object runtime overflow at width " + width);
+      }
+      await cdp.command("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+      await evaluate(cdp, `(async () => {
+        const html = window.LINE_ENERGY_REPORTS.reportMarkup("commercial");
+        document.body.classList.add("reportMode");
+        document.body.innerHTML = '<section id="reportView" class="reportView">' + html + '</section>';
+        const images = [...document.images];
+        await Promise.race([Promise.all(images.map((image) => image.decode().catch(() => {}))), new Promise((resolve) => setTimeout(resolve, 5000))]);
+        const missing = images.filter((image) => !image.complete || !image.naturalWidth);
+        if (missing.length) throw new Error("PDF images not loaded: " + missing.map((image) => image.src).join(", "));
+        await Promise.race([document.fonts.ready, new Promise((resolve) => setTimeout(resolve, 5000))]);
+      })()`);
+      fs.writeFileSync(path.join(qaDir, "manual-commercial.html"), await evaluate(cdp, "document.documentElement.outerHTML"));
+      await cdp.command("Emulation.clearDeviceMetricsOverride");
+      const pdf = await cdp.command("Page.printToPDF", { printBackground: true, paperWidth: 210 / 25.4, paperHeight: 297 / 25.4 });
+      fs.writeFileSync(path.join(qaDir, "manual-commercial.pdf"), Buffer.from(pdf.data, "base64"));
+      console.log("Object runtime screenshots and manual-load PDF saved to tmp/object-runtime-qa");
+    }
     if (process.env.LINE_ENERGY_RJETECH_QA === "1") {
       await evaluate(cdp, `(async () => {
         const change = (id, value) => {

@@ -648,16 +648,7 @@
         <label>SOC цель, %<input id="batteryTargetSocPercent" type="number" min="0" max="100" step="1" value="90"></label>
         <label>Напряжение заряда АКБ, В<input id="batteryChargingVoltageV" type="number" min="0" step="1" value="54"></label>
         <label>Ток заряда АКБ, А<input id="batteryChargeCurrentA" type="number" min="0" step="5" value="50"></label>
-        <label>Средняя нагрузка дома, Вт<input id="houseAverageLoadW" type="number" min="0" step="50" value="400"></label>
-        <label>Расчёт нагрузки<select id="backupLoadSource"><option value="manual">Ввести вручную</option><option value="appliances">По электроприборам</option><option value="daily">По суточному потреблению</option></select></label>
-        <label>Обычный режим, мин. кВт·ч/сутки<input id="backupNormalMinKwh" type="number" min="0" step="0.5" value="14"></label>
-        <label>Обычный режим, макс. кВт·ч/сутки<input id="backupNormalMaxKwh" type="number" min="0" step="0.5" value="16"></label>
-        <label>Экономичный режим, кВт·ч/сутки<input id="backupEconomyKwh" type="number" min="0" step="0.5" value="8"></label>
-        <label>Сравнение АКБ<select id="showBatteryComparison"><option value="true">Показывать</option><option value="false">Скрыть</option></select></label>
-        <label>DoD для сравнения, %<input id="batteryComparisonDod" type="number" min="1" max="100" step="1" value="90"></label>
-        <label>КПД инвертора, %<input id="batteryComparisonEfficiency" type="number" min="1" max="100" step="1" value="92"></label>
-        <label>Операционный резерв, %<input id="batteryComparisonReserve" type="number" min="1" max="100" step="1" value="95"></label>
-        <label>Резерв мощности дома, Вт<input id="houseReservePowerW" type="number" min="0" step="50" value="500"></label>
+        <label>Резерв мощности объекта, Вт<input id="houseReservePowerW" type="number" min="0" step="50" value="500"></label>
         <label>КПД зарядки, %<input id="chargerEfficiencyPercent" type="number" min="1" max="100" step="1" value="90"></label>
         <label>Поправка профиля заряда<input id="chargingProfileFactor" type="number" min="1" step="0.05" value="1.10"></label>
         <label>Лимит инвертора, А<input id="inverterMaxGeneratorChargeCurrentA" type="number" min="0" step="5" placeholder="из модели"></label>
@@ -679,8 +670,31 @@
         </div>
       </div>
       <div id="generatorChargingStatus" class="notice"></div>
-      <div class="generatorSubBlock backupLoadBuilder">
-        <h3>Конструктор резервных нагрузок</h3>
+      <div id="generatorChargingMetrics" class="metrics"></div>
+      <div id="generatorChargingMessages" class="generatorMessages"></div>
+      <div class="tableWrap">
+        <table id="generatorChargingComparison"></table>
+      </div>
+    </section>
+
+    <section id="backupAutonomyPanel" class="panel backupAutonomyPanel" hidden>
+      <h2>Автономность аккумуляторной системы</h2>
+      <div class="dailyBackupInputs">
+        <label>Источник нагрузки<select id="backupLoadSource"><option value="manual">Средняя нагрузка вручную</option><option value="appliances">По электроприборам</option><option value="daily">По суточному потреблению</option></select></label>
+        <label id="backupManualLoadField">Средняя нагрузка объекта, кВт<input id="backupAverageLoadKw" type="number" min="0" step="any" value="0.4"></label>
+        <label id="backupDailyLoadField" hidden>Потребление объекта, кВт·ч/сутки<input id="backupDailyConsumptionKwh" type="number" min="0" step="any"></label>
+        <label class="backupRuntimeSetting">Расчётная глубина разряда DoD, %<input id="batteryComparisonDod" type="number" min="1" max="100" step="1" value="90"></label>
+        <label class="backupRuntimeSetting">КПД преобразования, %<input id="batteryComparisonEfficiency" type="number" min="1" max="100" step="1" value="92"></label>
+        <label class="backupRuntimeSetting">Коэффициент эксплуатационного резерва, %<input id="batteryComparisonReserve" type="number" min="1" max="100" step="1" value="95"></label>
+      </div>
+      <input id="houseAverageLoadW" type="hidden" value="400">
+      <div class="generatorSubBlock">
+        <h3>Расчёт по выбранной нагрузке<label class="printToggle"><input id="printBackupSummary" type="checkbox" data-report-key="backupSummary" checked> Печатать</label></h3>
+        <div id="backupLoadSummary" class="backupLoadSummary"></div>
+        <div id="backupRuntimeResult" class="dailyBackupResult" role="status" aria-live="polite"></div>
+      </div>
+      <div id="backupApplianceSection" class="generatorSubBlock backupLoadBuilder" hidden>
+        <h3>Расчёт электроприборов<label class="printToggle"><input id="printBackupAppliances" type="checkbox" data-report-key="backupAppliances" checked> Печатать</label></h3>
         <p class="fieldHint">Отметьте приборы, которые должны работать при отключении сети. Для чайника указывается расход энергии на нагрев 1 литра воды, для ворот — энергия на один цикл открытия/закрытия.</p>
         <div class="tableWrap">
           <table id="backupApplianceTable">
@@ -798,26 +812,51 @@
             </tbody>
           </table>
         </div>
-        <div id="backupLoadSummary" class="backupLoadSummary"></div>
       </div>
       <div class="generatorSubBlock">
-        <h3>Автономность АКБ при разных нагрузках</h3>
-        <button id="resetBackupRuntimeScenarios" type="button">Вернуть рекомендуемые значения</button>
-        <div class="tableWrap">
-          <table id="batteryRuntimeScenarios"></table>
+        <h3>Типовые режимы нагрузки<label class="printToggle"><input id="printBackupScenarios" type="checkbox" data-report-key="backupScenarios"> Печатать</label></h3>
+        <div id="backupScenarioContent" hidden>
+          <div class="dailyBackupInputs">
+            <label>Обычный режим, мин. кВт·ч/сутки<input id="backupNormalMinKwh" type="number" min="0" step="0.5" value="14"></label>
+            <label>Обычный режим, макс. кВт·ч/сутки<input id="backupNormalMaxKwh" type="number" min="0" step="0.5" value="16"></label>
+            <label>Экономичный режим, кВт·ч/сутки<input id="backupEconomyKwh" type="number" min="0" step="0.5" value="8"></label>
+          </div>
+          <button id="resetBackupRuntimeScenarios" type="button">Вернуть рекомендуемые значения</button>
+          <div class="tableWrap"><table id="batteryRuntimeScenarios"></table></div>
         </div>
       </div>
       <div class="generatorSubBlock">
-        <h3>Сравнение вариантов АКБ</h3>
-        <div class="tableWrap">
-          <table id="batteryComparisonTable"></table>
+        <h3>Сравнение вариантов АКБ<label class="printToggle"><input id="printBackupComparison" type="checkbox" data-report-key="backupComparison"> Печатать</label></h3>
+        <div id="backupComparisonContent" hidden>
+          <label>Сравнение АКБ<select id="showBatteryComparison"><option value="true">Показывать</option><option value="false">Скрыть</option></select></label>
+          <div class="tableWrap"><table id="batteryComparisonTable"></table></div>
         </div>
       </div>
-      <div id="generatorChargingMetrics" class="metrics"></div>
-      <div id="generatorChargingMessages" class="generatorMessages"></div>
-      <div class="tableWrap">
-        <table id="generatorChargingComparison"></table>
+      <div class="generatorSubBlock">
+        <h3>Рекомендации по автономности<label class="printToggle"><input id="printBackupAdvice" type="checkbox" data-report-key="backupAdvice"> Печатать</label></h3>
+        <div id="backupAdviceContent" hidden></div>
       </div>
+    </section>
+
+    <section id="proposalTermsPanel" class="panel proposalTermsPanel">
+      <h2>Условия и гарантии</h2>
+      <div class="dailyBackupInputs proposalDates">
+        <label>Дата КП<input id="proposalIssueDate" type="date" required></label>
+        <label>Срок действия КП, дней<input id="proposalValidityDays" type="number" min="1" max="3650" step="1" value="5" required></label>
+        <label>Действует до<input id="proposalValidUntil" type="date" readonly></label>
+      </div>
+      <div class="proposalTermsFields">
+        <label>Срок поставки<textarea id="termsDeliveryTime" rows="2" maxlength="4000"></textarea></label>
+        <label>Срок монтажа<textarea id="termsInstallationTime" rows="2" maxlength="4000"></textarea></label>
+        <label class="proposalTermsWide">Условия оплаты и предоплата<textarea id="termsPayment" rows="4" maxlength="8000"></textarea></label>
+        <label>Гарантия на оборудование<textarea id="termsEquipmentWarranty" rows="2" maxlength="4000"></textarea></label>
+        <label>Гарантия на монтаж<textarea id="termsInstallationWarranty" rows="2" maxlength="4000"></textarea></label>
+        <label>Включённые работы<textarea id="termsIncludedWorks" rows="4" maxlength="8000"></textarea></label>
+        <label>Не включено<textarea id="termsExcludedWorks" rows="4" maxlength="8000"></textarea></label>
+        <label class="proposalTermsWide">Осмотр объекта и подтверждение стоимости<textarea id="termsSurvey" rows="2" maxlength="4000"></textarea></label>
+      </div>
+      <div id="proposalTermsStatus" class="notice" role="status" hidden></div>
+      <button id="resetProposalTermsBtn" type="button" class="secondaryBtn">Вернуть стандартные условия</button>
     </section>
 
     <section class="panel appendixPanel isCollapsed">
